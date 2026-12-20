@@ -1,0 +1,105 @@
+#include "OtaSupport.h"
+
+#include <ArduinoOTA.h>
+#include <ESPmDNS.h>
+#include <WiFi.h>
+
+#if !defined(WIFI_SSID) || !defined(WIFI_PASSWORD) || !defined(OTA_PASSWORD) || !defined(OTA_HOSTNAME)
+#error "Wi-Fi/OTA settings missing: copy secrets.ini.example to secrets.ini and fill it in"
+#endif
+
+namespace {
+
+constexpr uint8_t kDriverEnPin = 2;    // TMC2209 ENN, active low: HIGH = outputs off
+constexpr uint8_t kMenuButtonPin = 35;  // input-only, external 100k pull-up, low when pressed
+
+volatile bool g_ready = false;
+void (*g_userStart)() = nullptr;
+
+void disableDriver()
+{
+    pinMode(kDriverEnPin, OUTPUT);
+    digitalWrite(kDriverEnPin, HIGH);
+}
+
+void configureOta()
+{
+    ArduinoOTA.setHostname(OTA_HOSTNAME);
+    ArduinoOTA.setPassword(OTA_PASSWORD);
+    ArduinoOTA.setMdnsEnabled(true);
+
+    ArduinoOTA.onStart([]() {
+        // Step generation stalls while flashing, so take the motor offline first.
+        disableDriver();
+        if (g_userStart) {
+            g_userStart();
+        }
+        Serial.println("[OTA] update starting, driver disabled");
+    });
+    ArduinoOTA.onEnd([]() { Serial.println("\n[OTA] update complete, rebooting"); });
+    ArduinoOTA.onProgress([](unsigned int done, unsigned int total) {
+        static unsigned int lastPct = 101;
+        const unsigned int pct = total ? (done * 100U) / total : 0;
+        if (pct != lastPct && pct % 10 == 0) {
+            Serial.printf("[OTA] %u%%\n", pct);
+            lastPct = pct;
+        }
+    });
+    ArduinoOTA.onError([](ota_error_t error) { Serial.printf("[OTA] error %u\n", error); });
+}
+
+// Connects (and reconnects) to Wi-Fi and services OTA requests.
+void otaTask(void *)
+{
+    bool otaStarted = false;
+    for (;;) {
+        if (WiFi.status() == WL_CONNECTED) {
+            if (!otaStarted) {
+                ArduinoOTA.begin();
+                otaStarted = true;
+                Serial.printf("[OTA] ready: %s.local / %s\n", OTA_HOSTNAME,
+                              WiFi.localIP().toString().c_str());
+            }
+            g_ready = true;
+            ArduinoOTA.handle();
+            vTaskDelay(pdMS_TO_TICKS(10));
+        } else {
+            g_ready = false;
+            vTaskDelay(pdMS_TO_TICKS(500));  // auto-reconnect is on; just wait
+        }
+    }
+}
+
+void startWifi()
+{
+    WiFi.mode(WIFI_STA);
+    WiFi.setHostname(OTA_HOSTNAME);
+    WiFi.setAutoReconnect(true);
+    WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+    Serial.printf("[OTA] connecting to Wi-Fi \"%s\"\n", WIFI_SSID);
+}
+
+}  // namespace
+
+namespace OtaSupport {
+
+void onUpdateStart(void (*callback)()) { g_userStart = callback; }
+
+bool ready() { return g_ready; }
+
+void begin()
+{
+    configureOta();
+    startWifi();
+
+    pinMode(kMenuButtonPin, INPUT);
+    if (digitalRead(kMenuButtonPin) == LOW) {
+        disableDriver();
+        Serial.println("[OTA] RECOVERY MODE (MENU held at boot): driver off, waiting for upload");
+        otaTask(nullptr);  // never returns
+    }
+
+    xTaskCreatePinnedToCore(otaTask, "ota", 4096, nullptr, 1, nullptr, 0);
+}
+
+}  // namespace OtaSupport
