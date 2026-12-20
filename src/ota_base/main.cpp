@@ -15,6 +15,33 @@ static void printStatus()
                    WiFi.localIP().toString().c_str(), WiFi.RSSI(), ESP.getFreeHeap());
 }
 
+// Button diagnostics: sample the three button inputs (active low, external pull-ups)
+// every 1 ms for 2 s; report how often and how long each read LOW.
+static void samplePins()
+{
+    const uint8_t pins[] = {36, 34, 35};
+    const char *names[] = {"NEXT/top (36)", "ENTER/middle (34)", "MENU/bottom (35)"};
+    uint32_t lows[3] = {0}, runs[3] = {0}, longest[3] = {0}, cur[3] = {0};
+    for (int i = 0; i < 3; i++) pinMode(pins[i], INPUT);
+    for (int n = 0; n < 2000; n++) {
+        for (int i = 0; i < 3; i++) {
+            if (digitalRead(pins[i]) == LOW) {
+                lows[i]++;
+                if (cur[i]++ == 0) runs[i]++;
+                if (cur[i] > longest[i]) longest[i] = cur[i];
+            } else {
+                cur[i] = 0;
+            }
+        }
+        delay(1);
+    }
+    for (int i = 0; i < 3; i++) {
+        Console.printf("%-18s LOW %4lu/2000 samples, %3lu low runs, longest %4lu ms\r\n", names[i],
+                       static_cast<unsigned long>(lows[i]), static_cast<unsigned long>(runs[i]),
+                       static_cast<unsigned long>(longest[i]));
+    }
+}
+
 static void handleLine(String line)
 {
     line.trim();
@@ -24,8 +51,10 @@ static void handleLine(String line)
     }
     if (line == "status") {
         printStatus();
+    } else if (line == "pins") {
+        samplePins();
     } else {
-        Console.println("commands: status, help");
+        Console.println("commands: status, pins, help");
     }
 }
 

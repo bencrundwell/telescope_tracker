@@ -75,6 +75,7 @@ void otaTask(void *)
 void startWifi()
 {
     WiFi.mode(WIFI_STA);
+    WiFi.setSleep(false);  // modem sleep caused multi-second console/OTA stalls; board is mains powered
     WiFi.setHostname(OTA_HOSTNAME);
     WiFi.setAutoReconnect(true);
     WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
