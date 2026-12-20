@@ -13,6 +13,8 @@
 
 #include <Arduino.h>
 
+#include "Console.h"  // Console: use instead of Serial (mirrors to Wi-Fi)
+
 namespace OtaSupport {
 
 // Starts Wi-Fi and the OTA listener. Never returns if recovery mode is requested.

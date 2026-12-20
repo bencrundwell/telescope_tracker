@@ -34,18 +34,18 @@ void configureOta()
         if (g_userStart) {
             g_userStart();
         }
-        Serial.println("[OTA] update starting, driver disabled");
+        Console.println("[OTA] update starting, driver disabled");
     });
-    ArduinoOTA.onEnd([]() { Serial.println("\n[OTA] update complete, rebooting"); });
+    ArduinoOTA.onEnd([]() { Console.println("\n[OTA] update complete, rebooting"); });
     ArduinoOTA.onProgress([](unsigned int done, unsigned int total) {
         static unsigned int lastPct = 101;
         const unsigned int pct = total ? (done * 100U) / total : 0;
         if (pct != lastPct && pct % 10 == 0) {
-            Serial.printf("[OTA] %u%%\n", pct);
+            Console.printf("[OTA] %u%%\n", pct);
             lastPct = pct;
         }
     });
-    ArduinoOTA.onError([](ota_error_t error) { Serial.printf("[OTA] error %u\n", error); });
+    ArduinoOTA.onError([](ota_error_t error) { Console.printf("[OTA] error %u\n", error); });
 }
 
 // Connects (and reconnects) to Wi-Fi and services OTA requests.
@@ -56,12 +56,14 @@ void otaTask(void *)
         if (WiFi.status() == WL_CONNECTED) {
             if (!otaStarted) {
                 ArduinoOTA.begin();
+                Console.beginServer();
                 otaStarted = true;
-                Serial.printf("[OTA] ready: %s.local / %s\n", OTA_HOSTNAME,
-                              WiFi.localIP().toString().c_str());
+                Console.printf("[OTA] ready: %s.local / %s (console on port %u)\n", OTA_HOSTNAME,
+                              WiFi.localIP().toString().c_str(), NetConsole::kPort);
             }
             g_ready = true;
             ArduinoOTA.handle();
+            Console.service();
             vTaskDelay(pdMS_TO_TICKS(10));
         } else {
             g_ready = false;
@@ -76,7 +78,7 @@ void startWifi()
     WiFi.setHostname(OTA_HOSTNAME);
     WiFi.setAutoReconnect(true);
     WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
-    Serial.printf("[OTA] connecting to Wi-Fi \"%s\"\n", WIFI_SSID);
+    Console.printf("[OTA] connecting to Wi-Fi \"%s\"\n", WIFI_SSID);
 }
 
 }  // namespace
@@ -95,7 +97,7 @@ void begin()
     pinMode(kMenuButtonPin, INPUT);
     if (digitalRead(kMenuButtonPin) == LOW) {
         disableDriver();
-        Serial.println("[OTA] RECOVERY MODE (MENU held at boot): driver off, waiting for upload");
+        Console.println("[OTA] RECOVERY MODE (MENU held at boot): driver off, waiting for upload");
         otaTask(nullptr);  // never returns
     }
 

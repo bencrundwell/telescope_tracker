@@ -7,7 +7,7 @@
  * @note      The T-Motor JST 6-pin V+ GND must be powered; otherwise, communication will fail.
  */
 
- // Local change: OtaSupport added so flashing this sketch keeps Wi-Fi updates.
+ // Local changes: OtaSupport added (keeps Wi-Fi updates) and output sent to Console.
 #include <Arduino.h>
 #include <TMCStepper.h>
 #include <OtaSupport.h>
@@ -45,16 +45,16 @@ static uint32_t failCount = 0;
 
 static void printHex32(const char *label, uint32_t value)
 {
-    Serial.print(label);
-    Serial.print("0x");
-    Serial.println(value, HEX);
+    Console.print(label);
+    Console.print("0x");
+    Console.println(value, HEX);
 }
 
 static void printAddress(uint8_t address)
 {
-    Serial.print("0b");
-    Serial.print((address >> 1) & 0x01);
-    Serial.print(address & 0x01);
+    Console.print("0b");
+    Console.print((address >> 1) & 0x01);
+    Console.print(address & 0x01);
 }
 
 static bool checkCommunication(TMC2209Stepper &driver, uint8_t address, bool verbose)
@@ -84,49 +84,49 @@ static bool checkCommunication(TMC2209Stepper &driver, uint8_t address, bool ver
         failCount++;
     }
 
-    Serial.println();
-    Serial.print("TMC2209 UART test #");
-    Serial.println(testCount);
-    Serial.print("Address: ");
+    Console.println();
+    Console.print("TMC2209 UART test #");
+    Console.println(testCount);
+    Console.print("Address: ");
     printAddress(address);
-    Serial.println();
+    Console.println();
     printHex32("IOIN: ", ioin);
 
-    Serial.print("VERSION: 0x");
-    Serial.print(version, HEX);
-    Serial.print(versionOk ? " OK" : " ERROR");
-    Serial.println(" (expected 0x21)");
+    Console.print("VERSION: 0x");
+    Console.print(version, HEX);
+    Console.print(versionOk ? " OK" : " ERROR");
+    Console.println(" (expected 0x21)");
 
-    Serial.print("IFCNT: ");
-    Serial.print(ifcntBefore);
-    Serial.print(" -> ");
-    Serial.print(ifcntAfter);
-    Serial.println(ifcntChanged ? " OK" : " ERROR");
+    Console.print("IFCNT: ");
+    Console.print(ifcntBefore);
+    Console.print(" -> ");
+    Console.print(ifcntAfter);
+    Console.println(ifcntChanged ? " OK" : " ERROR");
 
-    Serial.print("Pins ENN/MS1/MS2/PDN_UART/STEP/SPREAD/DIR: ");
-    Serial.print(driver.enn());
-    Serial.print('/');
-    Serial.print(driver.ms1());
-    Serial.print('/');
-    Serial.print(driver.ms2());
-    Serial.print('/');
-    Serial.print(driver.pdn_uart());
-    Serial.print('/');
-    Serial.print(driver.step());
-    Serial.print('/');
-    Serial.print(driver.spread_en());
-    Serial.print('/');
-    Serial.println(driver.dir());
+    Console.print("Pins ENN/MS1/MS2/PDN_UART/STEP/SPREAD/DIR: ");
+    Console.print(driver.enn());
+    Console.print('/');
+    Console.print(driver.ms1());
+    Console.print('/');
+    Console.print(driver.ms2());
+    Console.print('/');
+    Console.print(driver.pdn_uart());
+    Console.print('/');
+    Console.print(driver.step());
+    Console.print('/');
+    Console.print(driver.spread_en());
+    Console.print('/');
+    Console.println(driver.dir());
 
-    Serial.print("Result: ");
-    Serial.println(passed ? "PASS" : "FAIL");
-    Serial.print("Summary pass/fail: ");
-    Serial.print(passCount);
-    Serial.print('/');
-    Serial.println(failCount);
+    Console.print("Result: ");
+    Console.println(passed ? "PASS" : "FAIL");
+    Console.print("Summary pass/fail: ");
+    Console.print(passCount);
+    Console.print('/');
+    Console.println(failCount);
 
     if (!passed) {
-        Serial.println("Check UART wiring, RX/TX pins, driver address MS1/MS2, VM/VIO power, and common GND.");
+        Console.println("Check UART wiring, RX/TX pins, driver address MS1/MS2, VM/VIO power, and common GND.");
     }
 
     return passed;
@@ -134,11 +134,11 @@ static bool checkCommunication(TMC2209Stepper &driver, uint8_t address, bool ver
 
 static bool scanDriverAddress()
 {
-    Serial.println();
-    Serial.println("Scanning TMC2209 UART address...");
-    Serial.println("Datasheet: address bit0=MS1_AD0, bit1=MS2_AD1. MS1=HIGH and MS2=HIGH means address 0b11.");
-    Serial.print("UART_RX idle level before scan: ");
-    Serial.println(digitalRead(SW_RX) ? "HIGH" : "LOW");
+    Console.println();
+    Console.println("Scanning TMC2209 UART address...");
+    Console.println("Datasheet: address bit0=MS1_AD0, bit1=MS2_AD1. MS1=HIGH and MS2=HIGH means address 0b11.");
+    Console.print("UART_RX idle level before scan: ");
+    Console.println(digitalRead(SW_RX) ? "HIGH" : "LOW");
 
     activeDriver = nullptr;
 
@@ -154,17 +154,17 @@ static bool scanDriverAddress()
         const uint8_t ifcntAfter = driver.IFCNT();
         const bool found = (version == TMC2209_VERSION) && (ifcntAfter != ifcntBefore);
 
-        Serial.print("Address ");
+        Console.print("Address ");
         printAddress(address);
-        Serial.print(": IOIN=0x");
-        Serial.print(ioin, HEX);
-        Serial.print(" VERSION=0x");
-        Serial.print(version, HEX);
-        Serial.print(" IFCNT=");
-        Serial.print(ifcntBefore);
-        Serial.print("->");
-        Serial.print(ifcntAfter);
-        Serial.println(found ? " FOUND" : "");
+        Console.print(": IOIN=0x");
+        Console.print(ioin, HEX);
+        Console.print(" VERSION=0x");
+        Console.print(version, HEX);
+        Console.print(" IFCNT=");
+        Console.print(ifcntBefore);
+        Console.print("->");
+        Console.print(ifcntAfter);
+        Console.println(found ? " FOUND" : "");
 
         if (found && activeDriver == nullptr) {
             activeDriver = &driver;
@@ -173,16 +173,16 @@ static bool scanDriverAddress()
     }
 
     if (activeDriver == nullptr) {
-        Serial.println("No TMC2209 response found on addresses 0b00..0b11.");
-        Serial.println("Scan stopped. Reset the board to scan again.");
-        Serial.println("Check PDN_UART idle level, UART_RX/UART_TX routing, VM/VIO power, and common GND.");
-        Serial.println("The ST 6 pin V+ GND must be connected to a 9~12V voltage for the TMC2209 to work.");
+        Console.println("No TMC2209 response found on addresses 0b00..0b11.");
+        Console.println("Scan stopped. Reset the board to scan again.");
+        Console.println("Check PDN_UART idle level, UART_RX/UART_TX routing, VM/VIO power, and common GND.");
+        Console.println("The ST 6 pin V+ GND must be connected to a 9~12V voltage for the TMC2209 to work.");
         return false;
     }
 
-    Serial.print("Active address: ");
+    Console.print("Active address: ");
     printAddress(activeAddress);
-    Serial.println();
+    Console.println();
     return true;
 }
 
@@ -192,10 +192,10 @@ void setup()
     delay(500);
     OtaSupport::begin();
 
-    Serial.println();
-    Serial.println("TMC2209 UART communication test");
-    Serial.println("USB Serial: 115200");
-    Serial.println("TMC UART: Serial1 RX=26 TX=27");
+    Console.println();
+    Console.println("TMC2209 UART communication test");
+    Console.println("USB Serial: 115200");
+    Console.println("TMC UART: Serial1 RX=26 TX=27");
 
     pinMode(CLK_PIN, OUTPUT);
     pinMode(SPREAD_PIN, OUTPUT);
