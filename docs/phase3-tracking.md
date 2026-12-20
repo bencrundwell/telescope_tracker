@@ -80,8 +80,8 @@ larger than any of these rate errors. That's typical, not measured on this mount
    after careful polar alignment points to a rate error. Trim it with `trim <ppm>`: if the
    star drifts *east* by D″ in T seconds, the needed trim is about +(D / 15.041 T) × 10⁶ ppm
    (the sign depends on which way `dir` is set).
-4. **Direction:** if tracking makes the star run away twice as fast, type `dir` (hemisphere or
-   mounting side).
+4. **Direction:** if tracking makes the star run away twice as fast, flip it on the
+   Direction page (tap `>>` until it appears, then hold B) or type `dir`. It's saved.
 
 ### Bench results (2026-12-20)
 
@@ -100,29 +100,98 @@ to be set with `dir` on the sky.
 
 ## Controls (Gemma's Telescope Tracker)
 
-The buttons are labelled **A** (top, NEXT), **B** (middle, ENTER) and **C** (bottom, MENU).
+The buttons are labelled **`<<`** (GPIO35), **B** with a recycling-arrows symbol (GPIO34,
+start/pause) and **`>>`** (GPIO36). `<<` is GPIO35, the reverse of the LilyGO pin diagram's top/bottom
+order, so the firmware names the buttons by their labels. On screen, B's symbol is a 9×8 bitmap
+downscaled from Ben's reference image.
 
 | Input | Action |
 | --- | --- |
 | Power on / reset | Start-up animation: stars, a shooting star, "Gemma's Telescope Tracker", then a heart and "Love Ben". Any button skips it. |
 | B tap | Start / pause tracking ("Following the stars" or "Paused") |
-| A or C hold | Nudge the view one way or the other while held, on top of tracking, ramped |
-| A tap | Nudge speed: gentle (×2), slow (×8), fast (×32), zoom (×128 sidereal) |
-| C tap | Tips 1–5 (Polaris, B, A/C, nudge speed, "Clear skies Gemma!"); returns after 10 s |
+| `<<` hold / `>>` hold | Nudge the view that way while held, on top of tracking, ramped |
+| `<<` tap | Nudge speed: gentle (×2), slow (×8), fast (×32), zoom (×128 sidereal) |
+| `>>` tap | Pages, in order: **Following** (Stars / Moon), **Phone** (how to open the app), **Direction**, then tips 1–5. Returns after 20 s (30 s on Phone, 10 s on tips). |
+| B hold, on the Following page | Switch between Stars and Moon. Saved in flash. |
+| B hold, on the Direction page | Flip the tracking direction (Normal ↔ Reversed). Saved in flash. |
 | No press for 60 s | Screen dims for night vision. The next press only wakes it. |
-| RST with C held | OTA recovery mode (unchanged) |
+| RST with `<<` held | OTA recovery mode (driver off, waits for a Wi-Fi upload) |
+
+Setting the direction on the sky: start tracking on a star. If it drifts away faster than it
+does with tracking paused, go to the Direction page and hold B.
 
 On a driver fault the screen shows "Oops! The motor stopped. Ask Ben for help"; the details are
 on the console. The Polaris tip assumes the Northern Hemisphere.
 
-Console commands (for Ben): `track`, `stop`, `on`, `off`, `slew <N>`, `dir`, `trim <ppm>`,
-`rate`, `status`, `zero`, `watch`, `help`. The missed-step check (RA arcseconds) is on
-`status` only.
+Console commands (for Ben): `track`, `stop`, `toggle`, `on`, `off`, `slew <N>`, `mode stars|moon`,
+`speed <0-3>`, `dir [normal|reversed]`, `trim <ppm>`, `cal start|finish|apply|cancel`,
+`set teeth|starts|belt|motor <v>`, `defaults`, `rate`, `status`, `zero`, `watch`, `oled`, `help`.
+Everything marked saved survives power-off. The missed-step check (RA arcseconds) is on `status`
+only.
+
+## Moon mode
+
+The Moon moves east against the stars by one turn per sidereal month (27.321661 days), so its
+mean tracking rate is:
+
+    sidereal x (1 - sidereal day / sidereal month)
+    = 1 - 86164.09 / (27.321661 x 86400) = 1 - 0.036501 = x0.963499
+    = 15.041"/s x 0.963499 = 14.49"/s
+
+That's the *mean* rate. The Moon's real rate varies through the month with its orbit, so expect
+a slow drift and an occasional nudge. The trim applies to the Moon rate too, because it corrects
+the mount, not the target. Calibration is only allowed in Stars mode.
+
+## Phone app
+
+The tracker serves a web app on port 80. Open it in Safari:
+
+- **At home:** with the phone on the same Wi-Fi, go to `http://telescope-tracker.local` or the
+  IP address shown on the tracker's Phone page.
+- **Away from home Wi-Fi:** if the tracker can't find home Wi-Fi within 20 s of power-on, it
+  starts its own hotspot (`hotspot_ssid` / `hotspot_password` in `secrets.ini`, shown on the
+  Phone page). Join it, then open `http://192.168.4.1`. It stays a hotspot until the next
+  power-on. Uploads and the console also work over the hotspot.
+- **Add to Home Screen** (Share, then Add to Home Screen) gives it an icon and full-screen view.
+
+It's laid out for an iPhone 12 mini (375 × 812 pt, notch and home bar allowed for), with 44 pt
+or bigger touch targets and a red night-light mode that's remembered on the phone.
+
+**Telescope tab (Gemma):** status with an animated sky, Stars / Moon, a big Start/Pause button,
+press-and-hold `<<` `>>` nudge buttons and the four nudge speeds. **Safety:** a phone nudge
+must be repeated every 250 ms, and the tracker stops it by itself 0.7 s after the last one, so a
+dropped Wi-Fi link or a closed page can't leave the mount slewing. Tested: stopped within 1.8 s.
+
+**Settings tab (hold to unlock):**
+- **Calibrate to the stars.** Centre a bright star at high magnification, start tracking, tap
+  Start, keep the star centred with gentle nudges, and tap Finish after 30 minutes or more.
+  Because the star is centred at both ends, the steps actually made (tracking plus nudges) over
+  that time are what the mount needs:
+
+      rate needed = steps made / elapsed time
+      correction (ppm) = (rate needed / nominal sidereal rate - 1) x 10^6
+
+  Elapsed time comes from the ESP32's own clock, the same crystal as the step timer, so crystal
+  error is calibrated out with everything else. The app shows the accuracy as ±ppm for 10″ of
+  centring error: 10 / (15.041 × T) × 10⁶, which is ±370 ppm after 30 minutes and ±185 ppm after
+  an hour. Run it over at least two worm turns (2 × 14.4 min), or the worm's periodic error
+  dominates. Pausing, switching to the Moon, flipping direction or changing the gearing cancels
+  a calibration. A result beyond ±2000 ppm is refused as a trim: the gearing setting is probably
+  wrong, and the app suggests a tooth count when one fits.
+- **Fine-tune speed:** trim in ppm (±1, ±10, or a typed value), limited to ±2000 ppm.
+- **Direction:** Normal / Reversed.
+- **Gearing:** worm teeth (10–1000), worm starts (1–4), belt ratio (0.1–20), motor steps (200 or
+  400), with a live preview of the step rate. Gearing that would need more than 80 % of the
+  40 kHz step engine for a ×2 nudge is refused, and the fastest nudge is capped to fit.
+- **About:** network, address, step rate, Moon factor, firmware build. The motor current is shown
+  but **can't be changed from the app**. That stays a firmware change, by agreement.
+
+The page polls `/api/status` (JSON) once a second and sends commands to `/api/cmd` (form field
+`c`), the same commands as the console. Nothing is password-protected: anyone on the same Wi-Fi
+or hotspot can use it.
 
 ## Known limitations
 
-- **The trim isn't saved.** It resets to 0 on reboot. Saving it to flash (NVS) is a small
-  addition once you've measured a value worth keeping.
 - **One microstep is skipped when the direction reverses** (0.25″). This only happens at the
   start of a reverse slew.
 - **The encoder sits on the motor shaft**, so it catches missed steps but can't see

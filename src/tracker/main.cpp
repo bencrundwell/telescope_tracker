@@ -1,47 +1,66 @@
-// Gemma's Telescope Tracker. Phase 3: sidereal RA tracking.
+// Gemma's Telescope Tracker. Phase 3: sidereal RA tracking, with a phone app.
 //
 // Stepping: hardware timer ISR at 40 kHz with a 32-bit phase accumulator. The TMC2209 steps on
 // both STEP edges (dedge), so every accumulator overflow toggles STEP once = one microstep.
 // The rate comes from the timer clock (40 MHz crystal), not from loop timing, so it doesn't
 // drift with Wi-Fi, console or display activity. See docs/phase3-tracking.md.
 //
-// Buttons: ENTER click = start/stop tracking.
-//          NEXT hold = slew + at xN sidereal, MENU hold = slew - at xN.
-//          NEXT click = cycle N (2, 8, 32, 128). MENU click = switch OLED page.
-// (Holding MENU while pressing RST is still the OTA recovery mode.)
-// Console: "help".
+// Buttons (by their labels): B (recycling arrows) tap = start/pause tracking.
+//          << hold = nudge -, >> hold = nudge +, at N x sidereal.
+//          << tap = nudge speed (2, 8, 32, 128). >> tap = pages: Stars/Moon, Phone, Direction,
+//          then 5 tips. B hold on the Stars/Moon or Direction page = change it (saved).
+// (Holding << (GPIO35) while pressing RST is the OTA recovery mode.)
+// Phone: web app on port 80 (web_page.h). Console: "help".
 
 #include <Arduino.h>
+#include <ESPmDNS.h>
 #include <OneButton.h>
 #include <OtaSupport.h>
+#include <Preferences.h>
 #include <SPI.h>
 #include <TMCStepper.h>
 #include <U8g2lib.h>
+#include <WebServer.h>
 #include <Wire.h>
 
 #include "gui.h"
+#include "web_icon.h"
+#include "web_page.h"
 #include <esp_intr_alloc.h>
 #include <soc/gpio_struct.h>
 
 // ---------------------------------------------------------------------------------------
-// Mount gearing: from the user, NOT verified on the mount. Check before trusting the rate.
-constexpr double WORM_TEETH = 100.0;  // EQ2 RA worm wheel (forum figure, not a spec sheet)
-constexpr double WORM_STARTS = 1.0;   // check the worm has a single thread
-constexpr double BELT_RATIO = 1.0;    // direct drive. 20T->60T GT2 belt would be 3.0
-constexpr double MOTOR_FULL_STEPS = 200.0;  // confirmed by the Phase 2 encoder check
+// Mount gearing: defaults from Ben, NOT verified on the mount. They can be changed in the
+// phone app's Settings (saved in flash). Check them before trusting the rate.
+struct Gearing {
+    double teeth = 100.0;       // EQ2 RA worm wheel (forum figure, not a spec sheet)
+    double starts = 1.0;        // check the worm has a single thread
+    double belt = 1.0;          // direct drive. 20T->60T GT2 belt would be 3.0
+    double motorSteps = 200.0;  // confirmed by the Phase 2 encoder check
+};
+Gearing g_gear;
 constexpr uint16_t MICROSTEPS = 256;
 constexpr double SIDEREAL_DAY_S = 86164.09;
+constexpr double SIDEREAL_ARCSEC_PER_S = 1296000.0 / SIDEREAL_DAY_S;  // 15.041"/s
+// Moon: it moves east against the stars by one turn per sidereal month (27.321661 days), so
+// its mean tracking rate is sidereal x (1 - sidereal day / sidereal month) = x0.963499,
+// about 14.49"/s. Its real rate varies through the month, so expect a slow drift.
+constexpr double SIDEREAL_MONTH_S = 27.321661 * 86400.0;
+constexpr double LUNAR_FACTOR = 1.0 - SIDEREAL_DAY_S / SIDEREAL_MONTH_S;
 
 // Driver current: unchanged from Phase 2 (agreed 600 mA RMS requested, 581 mA read back).
+// Deliberately NOT adjustable from the phone app.
 constexpr float R_SENSE = 0.11f;
 constexpr uint16_t RUN_CURRENT_MA = 600;
 constexpr float HOLD_FRACTION = 0.5f;
 
 // Stepping engine
 constexpr uint32_t TICK_HZ = 40000;      // ISR rate; also the maximum step rate (dedge)
-constexpr float MAX_MULTIPLIER = 128.0f;  // x128 sidereal = 7.6 kHz at 256 microsteps
+constexpr float MAX_MULTIPLIER = 128.0f;  // x128 sidereal = 7.6 kHz at the default gearing
 constexpr float RAMP_X_PER_S = 256.0f;    // slew ramp, sidereal multiples per second
 const float SLEW_STEPS[] = {2, 8, 32, 128};
+constexpr uint8_t NUM_SPEEDS = sizeof SLEW_STEPS / sizeof SLEW_STEPS[0];
+constexpr double TRIM_LIMIT_PPM = 2000.0;
 
 // ---------------------------------------------------------------------------------------
 // Pins (T-Motor)
@@ -49,20 +68,34 @@ constexpr uint8_t EN_PIN = 2, DIR_PIN = 18, STEP_PIN = 23, CLK_PIN = 19, SPREAD_
 constexpr uint8_t TMC_RX = 26, TMC_TX = 27, TMC_ADDRESS = 0b11;
 constexpr uint8_t MT_CS = 15, MT_SCK = 14, MT_MISO = 12, MT_MOSI = 13;
 constexpr uint8_t OLED_SCL = 21, OLED_SDA = 22;
-constexpr uint8_t BTN_NEXT = 36, BTN_ENTER = 34, BTN_MENU = 35;
+// Named by the labels on the buttons: << = GPIO35, B (start/pause) = GPIO34, >> = GPIO36.
+constexpr uint8_t BTN_LEFT = 35, BTN_ENTER = 34, BTN_RIGHT = 36;
 
 HardwareSerial TmcSerial(1);
 TMC2209Stepper driver(&TmcSerial, R_SENSE, TMC_ADDRESS);
 U8G2_SSD1306_64X32_1F_F_HW_I2C oled(U8G2_R0, U8X8_PIN_NONE, OLED_SCL, OLED_SDA);
 SPIClass encoderSpi(HSPI);
 // Input-only pins with external 100k pull-ups: active low, no internal pull-up.
-OneButton btnNext(BTN_NEXT, true, false);
+OneButton btnLeft(BTN_LEFT, true, false);
 OneButton btnEnter(BTN_ENTER, true, false);
-OneButton btnMenu(BTN_MENU, true, false);
+OneButton btnRight(BTN_RIGHT, true, false);
 hw_timer_t *stepTimer = nullptr;
+Preferences g_prefs;  // settings saved in flash
+
+// The UI task (buttons, console, screen) and the web task both change the state below.
+// Each holds this lock while it does; the ISR only reads g_phaseInc / g_reverse / g_running.
+SemaphoreHandle_t g_lock = nullptr;
+struct StateLock {
+    bool ok;
+    explicit StateLock(uint32_t ms) { ok = xSemaphoreTakeRecursive(g_lock, pdMS_TO_TICKS(ms)) == pdTRUE; }
+    ~StateLock()
+    {
+        if (ok) xSemaphoreGiveRecursive(g_lock);
+    }
+};
 
 // ---------------------------------------------------------------------------------------
-// Stepping engine (ISR). Written by the UI task, read by the ISR.
+// Stepping engine (ISR)
 volatile uint32_t g_phaseInc = 0;  // added every tick; overflow = one microstep
 volatile bool g_reverse = false;   // electrical direction for the current rate
 volatile int32_t g_microstepCount = 0;  // signed position, in microsteps
@@ -103,11 +136,12 @@ void IRAM_ATTR onTick()
 }
 
 // ---------------------------------------------------------------------------------------
-// Rate state (UI task only)
-const double kStepsPerRaRev = MOTOR_FULL_STEPS * MICROSTEPS * WORM_TEETH / WORM_STARTS * BELT_RATIO;
-const double kSiderealHz = kStepsPerRaRev / SIDEREAL_DAY_S;
-double g_trimPpm = 0.0;     // rate trim for calibration ("trim" command)
-int g_trackSign = 1;        // tracking direction ("dir" command): depends on hemisphere/mounting
+// Rate state
+double g_stepsPerRaRev = 0.0;
+double g_siderealHz = 0.0;
+double g_trimPpm = 0.0;     // rate trim from calibration (saved)
+int g_trackSign = 1;        // tracking direction: depends on hemisphere/mounting (saved)
+bool g_moon = false;        // following the Moon instead of the stars (saved)
 bool g_tracking = false;
 float g_slewTarget = 0.0f;  // signed slew, sidereal multiples, added to tracking
 float g_slewNow = 0.0f;     // ramped value
@@ -116,17 +150,72 @@ bool g_driverOk = false;
 bool g_enabled = false;
 uint32_t g_trackStartMs = 0;
 uint32_t g_trackedMs = 0;   // accumulated tracking time
+bool g_faultShown = false;  // set on a driver fault until the next button press
+bool g_webNudging = false;  // phone nudge in progress: stops unless refreshed (dead-man)
+uint32_t g_webNudgeUntil = 0;
 
-double totalMultiplier() { return (g_tracking ? 1.0 : 0.0) + g_slewNow; }
+double gearRatio() { return g_gear.teeth / g_gear.starts * g_gear.belt; }
+double arcsecPerMicrostep() { return 1296000.0 / g_stepsPerRaRev; }
+void recomputeGearing()
+{
+    g_stepsPerRaRev = g_gear.motorSteps * MICROSTEPS * gearRatio();
+    g_siderealHz = g_stepsPerRaRev / SIDEREAL_DAY_S;
+}
+double targetFactor() { return g_moon ? LUNAR_FACTOR : 1.0; }
+// Keep slews below 80 % of the ISR's maximum step rate, whatever the gearing
+float maxMultiplier() { return static_cast<float>(min(static_cast<double>(MAX_MULTIPLIER), 0.8 * TICK_HZ / g_siderealHz)); }
+float nudgeRate(int sign) { return sign * min(SLEW_STEPS[g_slewIndex], maxMultiplier()); }
+double totalMultiplier() { return (g_tracking ? targetFactor() : 0.0) + g_slewNow; }
 
 void applyRate()
 {
-    const double hz = g_trackSign * totalMultiplier() * kSiderealHz * (1.0 + g_trimPpm * 1e-6);
+    const double hz = g_trackSign * totalMultiplier() * g_siderealHz * (1.0 + g_trimPpm * 1e-6);
     const double inc = fabs(hz) / TICK_HZ * 4294967296.0;
     g_reverse = hz < 0;
     g_phaseInc = inc >= 4294967295.0 ? 0xFFFFFFFFu : static_cast<uint32_t>(inc + 0.5);
 }
 
+uint32_t trackedSeconds()
+{
+    return (g_trackedMs + (g_tracking ? millis() - g_trackStartMs : 0)) / 1000;
+}
+
+// ---------------------------------------------------------------------------------------
+// Calibration: centre a star, start, keep it centred with the nudge buttons, finish.
+// Because the star is centred at both ends, the steps actually made (tracking + nudges)
+// over the elapsed time are the rate this mount needs. Time is from millis(), the same
+// crystal as the step timer, so any crystal error is calibrated out too.
+struct Calibration {
+    bool active = false;
+    uint32_t startMs = 0;
+    int32_t startSteps = 0;
+    bool hasResult = false;
+    double ppm = 0.0;        // measured rate error, relative to the nominal sidereal rate
+    double elapsedS = 0.0;
+    double plusMinus = 0.0;  // ppm per 10" of centring error
+    String note;             // why it stopped, if it was cancelled
+};
+Calibration g_cal;
+
+double calElapsedS() { return (millis() - g_cal.startMs) * 1e-3; }
+double calMadeSteps() { return static_cast<double>(g_microstepCount - g_cal.startSteps) * g_trackSign; }
+// How far the nudges have moved the view so far, relative to tracking at the current rate
+double calNudgeArcsec()
+{
+    const double expected = g_siderealHz * (1.0 + g_trimPpm * 1e-6) * calElapsedS();
+    return (calMadeSteps() - expected) * arcsecPerMicrostep();
+}
+
+void calCancel(const char *why)
+{
+    if (g_cal.active) {
+        g_cal.active = false;
+        g_cal.note = why;
+        Console.printf("calibration cancelled: %s\r\n", why);
+    }
+}
+
+// ---------------------------------------------------------------------------------------
 void setEnabled(bool on)
 {
     if (on && !g_driverOk) {
@@ -137,11 +226,13 @@ void setEnabled(bool on)
     digitalWrite(EN_PIN, on ? LOW : HIGH);
     g_running = on;
     if (!on) {
+        calCancel("the motor was switched off");
         if (g_tracking) {
             g_trackedMs += millis() - g_trackStartMs;
         }
         g_tracking = false;
         g_slewTarget = g_slewNow = 0.0f;
+        g_webNudging = false;
         applyRate();
     }
 }
@@ -157,6 +248,9 @@ void setTracking(bool on)
             return;
         }
     }
+    if (!on) {
+        calCancel("tracking was paused");
+    }
     g_tracking = on;
     if (on) {
         g_trackStartMs = millis();
@@ -167,9 +261,52 @@ void setTracking(bool on)
     Console.println(on ? "tracking ON" : "tracking OFF");
 }
 
-uint32_t trackedSeconds()
+void setTrackSign(int sign)
 {
-    return (g_trackedMs + (g_tracking ? millis() - g_trackStartMs : 0)) / 1000;
+    calCancel("the direction was changed");
+    g_trackSign = sign >= 0 ? 1 : -1;
+    applyRate();
+    g_prefs.putChar("dir", static_cast<int8_t>(g_trackSign));
+    Console.printf("tracking direction %+d (%s), saved\r\n", g_trackSign,
+                   g_trackSign > 0 ? "normal" : "reversed");
+}
+
+void setMoon(bool moon)
+{
+    if (moon) calCancel("switched to the Moon");
+    g_moon = moon;
+    applyRate();
+    g_prefs.putBool("moon", g_moon);
+    Console.printf("following the %s (x%.6f sidereal), saved\r\n", g_moon ? "Moon" : "stars", targetFactor());
+}
+
+void setTrim(double ppm)
+{
+    g_trimPpm = ppm;
+    applyRate();
+    g_prefs.putDouble("trim", g_trimPpm);
+}
+
+void saveGearing()
+{
+    g_prefs.putDouble("teeth", g_gear.teeth);
+    g_prefs.putDouble("starts", g_gear.starts);
+    g_prefs.putDouble("belt", g_gear.belt);
+    g_prefs.putDouble("motor", g_gear.motorSteps);
+}
+
+void loadSettings()
+{
+    g_trackSign = g_prefs.getChar("dir", 1) >= 0 ? 1 : -1;
+    g_moon = g_prefs.getBool("moon", false);
+    g_trimPpm = g_prefs.getDouble("trim", 0.0);
+    const Gearing def;
+    g_gear.teeth = g_prefs.getDouble("teeth", def.teeth);
+    g_gear.starts = g_prefs.getDouble("starts", def.starts);
+    g_gear.belt = g_prefs.getDouble("belt", def.belt);
+    g_gear.motorSteps = g_prefs.getDouble("motor", def.motorSteps);
+    recomputeGearing();
+    applyRate();
 }
 
 // ---------------------------------------------------------------------------------------
@@ -211,13 +348,10 @@ void updateEncoder()
 }
 
 double encoderDeg() { return (g_encTurns * 16384.0 + g_encLast) * 360.0 / 16384.0; }
-double commandedMotorDeg() { return (g_microstepCount - g_stepZero) * 360.0 / (MOTOR_FULL_STEPS * MICROSTEPS); }
+double commandedMotorDeg() { return (g_microstepCount - g_stepZero) * 360.0 / (g_gear.motorSteps * MICROSTEPS); }
 double measuredMotorDeg() { return g_encSign * (encoderDeg() - g_encZeroDeg); }
 // Motor-shaft error expressed at the RA axis, arcseconds
-double raErrorArcsec()
-{
-    return (measuredMotorDeg() - commandedMotorDeg()) * 3600.0 / (WORM_TEETH / WORM_STARTS * BELT_RATIO);
-}
+double raErrorArcsec() { return (measuredMotorDeg() - commandedMotorDeg()) * 3600.0 / gearRatio(); }
 void zeroEncoder()
 {
     g_stepZero = g_microstepCount;
@@ -259,12 +393,12 @@ bool driverFault()
 void printRate()
 {
     Console.printf("gearing: %.0f teeth / %.0f start(s) x belt %.2f, motor %.0f steps x %u microsteps\r\n",
-                   WORM_TEETH, WORM_STARTS, BELT_RATIO, MOTOR_FULL_STEPS, MICROSTEPS);
+                   g_gear.teeth, g_gear.starts, g_gear.belt, g_gear.motorSteps, MICROSTEPS);
     Console.printf("steps per RA rev %.0f / sidereal day %.2f s = %.6f Hz (period %.3f us)\r\n",
-                   kStepsPerRaRev, SIDEREAL_DAY_S, kSiderealHz, 1e6 / kSiderealHz);
-    Console.printf("trim %+.2f ppm, direction %+d, phase increment %lu (tick %lu Hz)\r\n",
-                   g_trimPpm, g_trackSign, static_cast<unsigned long>(g_phaseInc),
-                   static_cast<unsigned long>(TICK_HZ));
+                   g_stepsPerRaRev, SIDEREAL_DAY_S, g_siderealHz, 1e6 / g_siderealHz);
+    Console.printf("following the %s (x%.6f), trim %+.2f ppm, direction %+d, phase increment %lu (tick %lu Hz)\r\n",
+                   g_moon ? "Moon" : "stars", targetFactor(), g_trimPpm, g_trackSign,
+                   static_cast<unsigned long>(g_phaseInc), static_cast<unsigned long>(TICK_HZ));
 }
 
 void printDisplayStatus();
@@ -286,16 +420,194 @@ void printHelp()
 {
     Console.println(
         "commands:\r\n"
-        "  track | stop        start / stop sidereal tracking (track enables the driver)\r\n"
-        "  on | off            enable / disable the driver (off stops everything)\r\n"
-        "  slew <N>            slew at N x sidereal (negative = other way), 0 to end\r\n"
-        "  dir                 reverse the tracking direction (hemisphere / mounting)\r\n"
-        "  trim <ppm>          rate trim, e.g. after timing a worm turn\r\n"
-        "  rate | status       working for the step rate / current state\r\n"
-        "  zero                zero the missed-step check\r\n"
-        "  watch               status every 5 s\r\n"
-        "  oled                check the display and re-initialise it\r\n"
-        "buttons: B tap track on/off, A/C hold nudge +/-, A tap nudge speed, C tap tips");
+        "  track | stop | toggle   start / pause tracking (track enables the driver)\r\n"
+        "  on | off                enable / disable the driver (off stops everything)\r\n"
+        "  slew <N>                slew at N x sidereal (negative = other way), 0 to end\r\n"
+        "  mode stars | moon       what to follow (saved)\r\n"
+        "  speed <0-3>             nudge speed: gentle, slow, fast, zoom\r\n"
+        "  dir [normal|reversed]   tracking direction; no argument flips it (saved)\r\n"
+        "  trim <ppm>              rate trim (saved)\r\n"
+        "  cal start|finish|apply|cancel   drift calibration (see docs)\r\n"
+        "  set teeth|starts|belt|motor <value>   gearing (saved); defaults = restore\r\n"
+        "  rate | status           working for the step rate / current state\r\n"
+        "  zero                    zero the missed-step check\r\n"
+        "  watch                   status every 5 s\r\n"
+        "  oled                    check the display and re-initialise it\r\n"
+        "buttons: B tap track on/off, << / >> hold nudge, << tap nudge speed, >> tap pages");
+}
+
+// Commands shared by the console and the phone app. Returns false (with msg) if refused.
+bool doCommand(String line, String &msg)
+{
+    line.trim();
+    line.toLowerCase();
+    const int sp = line.indexOf(' ');
+    const String cmd = sp < 0 ? line : line.substring(0, sp);
+    String arg = sp < 0 ? String() : line.substring(sp + 1);
+    arg.trim();
+
+    if (cmd == "track" || cmd == "stop" || cmd == "toggle") {
+        const bool on = cmd == "track" || (cmd == "toggle" && !g_tracking);
+        setTracking(on);
+        if (on && !g_tracking) {
+            msg = "The motor can't start: ask Ben";
+            return false;
+        }
+        msg = g_tracking ? "Tracking" : "Paused";
+    } else if (cmd == "off") {
+        setEnabled(false);
+        msg = "Motor off";
+    } else if (cmd == "mode") {
+        if (arg != "stars" && arg != "moon") {
+            msg = "mode stars or mode moon";
+            return false;
+        }
+        setMoon(arg == "moon");
+        msg = g_moon ? "Following the Moon" : "Following the stars";
+    } else if (cmd == "speed") {
+        const int i = arg.toInt();
+        if (arg.isEmpty() || i < 0 || i >= NUM_SPEEDS) {
+            msg = "speed 0 to 3";
+            return false;
+        }
+        g_slewIndex = i;
+        msg = "Nudge speed set";
+    } else if (cmd == "nudge") {
+        // Phone nudge: must be repeated every few hundred ms or it stops by itself
+        const int d = arg.toInt();
+        if (d == 0) {
+            if (g_webNudging) g_slewTarget = 0.0f;
+            g_webNudging = false;
+            msg = "Stopped";
+            return true;
+        }
+        if (!g_enabled) setEnabled(true);
+        if (!g_enabled) {
+            msg = "The motor can't start: ask Ben";
+            return false;
+        }
+        g_slewTarget = nudgeRate(d > 0 ? 1 : -1);
+        g_webNudging = true;
+        g_webNudgeUntil = millis() + 700;
+        msg = "Nudging";
+    } else if (cmd == "dir") {
+        if (arg == "normal") {
+            setTrackSign(1);
+        } else if (arg == "reversed") {
+            setTrackSign(-1);
+        } else if (arg.isEmpty()) {
+            setTrackSign(-g_trackSign);
+        } else {
+            msg = "dir, dir normal or dir reversed";
+            return false;
+        }
+        msg = g_trackSign > 0 ? "Direction: normal" : "Direction: reversed";
+    } else if (cmd == "trim") {
+        const double ppm = arg.toDouble();
+        if (arg.isEmpty() || fabs(ppm) > TRIM_LIMIT_PPM) {
+            msg = "Trim must be between -2000 and +2000 ppm";
+            return false;
+        }
+        setTrim(ppm);
+        msg = "Trim " + String(g_trimPpm, 1) + " ppm saved";
+    } else if (cmd == "cal") {
+        if (arg == "start") {
+            if (g_moon) {
+                msg = "Calibrate on a star, not the Moon: switch to Stars first";
+                return false;
+            }
+            if (!g_tracking) {
+                msg = "Start tracking first, with a star in the middle of the view";
+                return false;
+            }
+            g_cal = Calibration();
+            g_cal.active = true;
+            g_cal.startMs = millis();
+            g_cal.startSteps = g_microstepCount;
+            msg = "Calibrating: keep the star in the middle";
+        } else if (arg == "finish") {
+            if (!g_cal.active) {
+                msg = "Calibration isn't running";
+                return false;
+            }
+            const double t = calElapsedS();
+            if (t < 120.0) {
+                msg = "Keep going: at least 2 minutes (30 minutes is best)";
+                return false;
+            }
+            g_cal.active = false;
+            g_cal.elapsedS = t;
+            g_cal.ppm = (calMadeSteps() / t / g_siderealHz - 1.0) * 1e6;
+            g_cal.plusMinus = 10.0 / (SIDEREAL_ARCSEC_PER_S * t) * 1e6;
+            g_cal.hasResult = true;
+            Console.printf("calibration: %.0f s, %.0f steps made, rate %+.1f ppm (+/-%.0f ppm per 10\")\r\n",
+                           t, calMadeSteps(), g_cal.ppm, g_cal.plusMinus);
+            msg = "Measured " + String(g_cal.ppm, 1) + " ppm";
+        } else if (arg == "apply") {
+            if (!g_cal.hasResult) {
+                msg = "No calibration result to apply";
+                return false;
+            }
+            if (fabs(g_cal.ppm) > TRIM_LIMIT_PPM) {
+                msg = "Too far out for a trim: check the gearing settings";
+                return false;
+            }
+            setTrim(g_cal.ppm);
+            g_cal.hasResult = false;
+            msg = "Trim " + String(g_trimPpm, 1) + " ppm saved";
+        } else if (arg == "cancel") {
+            g_cal.active = false;
+            g_cal.hasResult = false;
+            g_cal.note = "";
+            msg = "Calibration cancelled";
+        } else {
+            msg = "cal start, finish, apply or cancel";
+            return false;
+        }
+    } else if (cmd == "set") {
+        const int sp2 = arg.indexOf(' ');
+        const String key = sp2 < 0 ? arg : arg.substring(0, sp2);
+        const String valStr = sp2 < 0 ? String() : arg.substring(sp2 + 1);
+        const double v = valStr.toDouble();
+        Gearing g = g_gear;
+        const bool whole = fabs(v - round(v)) < 1e-9;
+        if (key == "teeth" && whole && v >= 10 && v <= 1000) {
+            g.teeth = v;
+        } else if (key == "starts" && whole && v >= 1 && v <= 4) {
+            g.starts = v;
+        } else if (key == "belt" && v >= 0.1 && v <= 20) {
+            g.belt = v;
+        } else if (key == "motor" && (v == 200 || v == 400)) {
+            g.motorSteps = v;
+        } else {
+            msg = "Allowed: teeth 10-1000, starts 1-4, belt 0.1-20, motor 200 or 400";
+            return false;
+        }
+        const double hz = g.motorSteps * MICROSTEPS * g.teeth / g.starts * g.belt / SIDEREAL_DAY_S;
+        if (hz * 2.0 > 0.8 * TICK_HZ) {
+            msg = "That gearing needs too many steps per second";
+            return false;
+        }
+        calCancel("the gearing was changed");
+        g_cal.hasResult = false;
+        g_gear = g;
+        recomputeGearing();
+        applyRate();
+        saveGearing();
+        msg = "Saved: " + String(g_siderealHz, 4) + " steps/s at sidereal";
+    } else if (cmd == "defaults") {
+        calCancel("settings were reset");
+        g_cal.hasResult = false;
+        g_gear = Gearing();
+        recomputeGearing();
+        saveGearing();
+        setTrim(0.0);
+        msg = "Gearing and trim restored to defaults";
+    } else {
+        msg = "unknown command; type help";
+        return false;
+    }
+    return true;
 }
 
 bool g_watch = false;
@@ -313,38 +625,18 @@ void handleCommand(String line)
 
     if (cmd == "help" || cmd == "?") {
         printHelp();
-    } else if (cmd == "track") {
-        setTracking(true);
-    } else if (cmd == "stop") {
-        setTracking(false);
     } else if (cmd == "on") {
         setEnabled(true);
         Console.println(g_enabled ? "driver enabled" : "not enabled");
-    } else if (cmd == "off") {
-        setEnabled(false);
-        Console.println("driver disabled");
     } else if (cmd == "slew") {
         if (!g_enabled) {
             Console.println("driver off: type \"on\" or \"track\" first");
             return;
         }
         float n = arg.toFloat();
-        n = constrain(n, -MAX_MULTIPLIER, MAX_MULTIPLIER);
+        n = constrain(n, -maxMultiplier(), maxMultiplier());
         g_slewTarget = n;
         Console.printf("slew x%.1f\r\n", n);
-    } else if (cmd == "dir") {
-        g_trackSign = -g_trackSign;
-        applyRate();
-        Console.printf("tracking direction %+d\r\n", g_trackSign);
-    } else if (cmd == "trim") {
-        const double ppm = arg.toDouble();
-        if (fabs(ppm) > 2000.0) {
-            Console.println("trim limited to +/-2000 ppm");
-            return;
-        }
-        g_trimPpm = ppm;
-        applyRate();
-        printRate();
     } else if (cmd == "rate") {
         printRate();
     } else if (cmd == "status") {
@@ -357,24 +649,40 @@ void handleCommand(String line)
     } else if (cmd == "watch") {
         g_watch = !g_watch;
     } else {
-        Console.println("unknown command; type help");
+        String msg;
+        const bool ok = doCommand(line, msg);
+        Console.println(ok ? msg : "refused: " + msg);
+        if (ok && (cmd == "trim" || cmd == "set" || cmd == "defaults" || cmd == "mode")) {
+            printRate();
+        }
     }
 }
 
 // ---------------------------------------------------------------------------------------
-// Friendly OLED screens for a new astronomer. Buttons are labelled A (top, NEXT),
-// B (middle, ENTER) and C (bottom, MENU). Engineering detail stays on the console.
+// Friendly OLED screens for a new astronomer. Buttons, by their labels: << (GPIO35),
+// B with the recycling-arrows symbol (GPIO34, start/pause) and >> (GPIO36).
+// Engineering detail stays on the console.
 const char *const SPEED_NAMES[] = {"gentle", "slow", "fast", "zoom"};  // matches SLEW_STEPS
 
 constexpr uint32_t DIM_AFTER_MS = 60000;  // dim the screen to protect night vision
 constexpr uint8_t BRIGHT = 0x20, DIM = 0x08;  // 0x01 looked switched off
 
+// Pages reached by tapping >>: settings first (most used), then the tips.
+enum : int8_t {
+    PAGE_NONE = -1,
+    PAGE_TARGET = 0,  // Stars / Moon
+    PAGE_PHONE,       // how to open the phone app
+    PAGE_DIRECTION,
+    PAGE_TIP1,
+    NUM_PAGES = PAGE_TIP1 + 5,
+};
+
 uint32_t g_lastTouchMs = 0;
 bool g_dimmed = false;
-bool g_faultShown = false;   // set on a driver fault until the next button press
-uint32_t g_toastUntil = 0;   // "nudge speed" message
-int8_t g_tip = -1;           // -1 = no tip showing
-uint32_t g_tipUntil = 0;
+uint32_t g_toastUntil = 0;  // "nudge speed" message
+int8_t g_page = PAGE_NONE;
+uint32_t g_savedUntil = 0;  // "Saved!" on a settings page
+uint32_t g_pageUntil = 0;
 uint32_t g_frame = 0;
 
 // Every button handler calls this first. Returns true if the press only woke the screen.
@@ -390,7 +698,52 @@ bool touch()
     return false;
 }
 
-void textRow(int row, const char *s) { oled.drawStr(0, 7 + 8 * row, s); }
+// Recycling-arrows symbol matching the label on button B (start/pause), 9x8 px.
+// Downscaled from Ben's reference image (9x9 at threshold 110, empty last row dropped):
+//   ....##...
+//   ..#####..
+//   ..##.##..
+//   .#....##.
+//   ###...###
+//   ##.....#.
+//   .###.###.
+//   ..##.###.
+constexpr uint8_t ICON_B_W = 9, ICON_B_H = 8;
+const uint8_t ICON_B_XBM[] = {0x30, 0x00, 0x7C, 0x00, 0x6C, 0x00, 0xC2, 0x00,
+                              0xC7, 0x01, 0x83, 0x00, 0xEE, 0x00, 0xEC, 0x00};
+
+void drawCycleIcon(int x, int baseline)
+{
+    oled.drawXBM(x, baseline - ICON_B_H + 1, ICON_B_W, ICON_B_H, ICON_B_XBM);
+}
+
+// Crescent Moon: a disc with an offset disc cut out of it
+void drawMoonIcon(int cx, int cy, int r)
+{
+    oled.drawDisc(cx, cy, r);
+    oled.setDrawColor(0);
+    oled.drawDisc(cx + r / 2 + 1, cy - r / 2, r);
+    oled.setDrawColor(1);
+}
+
+// Draws a text row; an '@' in the text is replaced by the B symbol.
+void textRow(int row, const char *s)
+{
+    const int y = 7 + 8 * row;
+    const char *at = strchr(s, '@');
+    if (!at) {
+        oled.drawStr(0, y, s);
+        return;
+    }
+    char left[24];
+    const size_t n = min(static_cast<size_t>(at - s), sizeof left - 1);
+    memcpy(left, s, n);
+    left[n] = '\0';
+    oled.drawStr(0, y, left);
+    const int x = oled.getStrWidth(left);
+    drawCycleIcon(x, y);
+    oled.drawStr(x + ICON_B_W + 1, y, at + 1);
+}
 
 void formatDuration(char *buf, size_t n, uint32_t s)
 {
@@ -403,13 +756,70 @@ void formatDuration(char *buf, size_t n, uint32_t s)
     }
 }
 
+void drawTargetPage()
+{
+    textRow(0, "Following:");
+    oled.setFont(u8g2_font_helvB08_tr);
+    oled.drawStr(0, 19, g_moon ? "Moon" : "Stars");
+    oled.setFont(u8g2_font_5x8_tf);
+    if (g_moon) {
+        drawMoonIcon(55, 13, 6);
+    } else {
+        gui::drawStar(oled, 52, 10, true);
+        gui::drawStar(oled, 59, 16, (g_frame / 3) % 4 != 0);
+    }
+    textRow(3, millis() < g_savedUntil ? "Saved!" : "hold @ change");
+}
+
+void drawPhonePage()
+{
+    oled.setFont(u8g2_font_4x6_tf);
+    const String ip = OtaSupport::ipAddress();
+    if (ip.isEmpty()) {
+        oled.drawStr(0, 6, "Phone app:");
+        oled.drawStr(0, 18, "Wi-Fi starting,");
+        oled.drawStr(0, 24, "try again soon");
+    } else if (OtaSupport::hotspotActive()) {
+        oled.drawStr(0, 6, "Phone: join Wi-Fi");
+        oled.drawStr(0, 12, HOTSPOT_SSID);
+        oled.drawStr(0, 18, "pw " HOTSPOT_PASSWORD);
+        oled.drawStr(0, 24, "then in Safari:");
+        oled.drawStr(0, 30, ip.c_str());
+    } else {
+        oled.drawStr(0, 6, "Phone app: on the");
+        oled.drawStr(0, 12, "same Wi-Fi, open");
+        oled.drawStr(0, 18, "in Safari:");
+        oled.drawStr(0, 24, ip.c_str());
+        oled.drawStr(0, 30, OTA_HOSTNAME ".local");
+    }
+    oled.setFont(u8g2_font_5x8_tf);
+}
+
+void drawDirectionPage()
+{
+    textRow(0, "Direction:");
+    oled.setFont(u8g2_font_helvB08_tr);
+    oled.drawStr(0, 18, g_trackSign > 0 ? "Normal" : "Reversed");
+    oled.setFont(u8g2_font_5x8_tf);
+    // little arrow showing which way
+    const int y = 14;
+    if (g_trackSign > 0) {
+        oled.drawTriangle(56, y - 4, 56, y + 4, 62, y);
+        oled.drawBox(49, y - 1, 7, 3);
+    } else {
+        oled.drawTriangle(57, y - 4, 57, y + 4, 51, y);
+        oled.drawBox(57, y - 1, 7, 3);
+    }
+    textRow(3, millis() < g_savedUntil ? "Saved!" : "hold @ flip");
+}
+
 void drawTip(int tip)
 {
     static const char *const kTips[][4] = {
         {"Tip 1 of 5", "Point the", "mount's axis", "at Polaris"},
-        {"Tip 2 of 5", "Press B to", "start or", "pause"},
-        {"Tip 3 of 5", "Hold A or C", "to nudge the", "view"},
-        {"Tip 4 of 5", "Tap A to", "change the", "nudge speed"},
+        {"Tip 2 of 5", "Press @ to", "start or", "pause"},
+        {"Tip 3 of 5", "Hold << / >>", "to nudge the", "view"},
+        {"Tip 4 of 5", "Tap << to", "change the", "nudge speed"},
         {nullptr, nullptr, nullptr, nullptr},  // last "tip" is a picture
     };
     if (kTips[tip][0]) {
@@ -427,6 +837,16 @@ void drawTip(int tip)
     gui::drawHeart(oled, 51, 19, 2);
 }
 
+void drawPage(int8_t page)
+{
+    switch (page) {
+    case PAGE_TARGET: drawTargetPage(); break;
+    case PAGE_PHONE: drawPhonePage(); break;
+    case PAGE_DIRECTION: drawDirectionPage(); break;
+    default: drawTip(page - PAGE_TIP1); break;
+    }
+}
+
 void drawOled()
 {
     char buf[20];
@@ -441,8 +861,8 @@ void drawOled()
         textRow(2, "stopped. Ask");
         textRow(3, "Ben for help");
         gui::drawHeart(oled, 55, 3, 2);
-    } else if (g_tip >= 0) {
-        drawTip(g_tip);
+    } else if (g_page >= 0) {
+        drawPage(g_page);
     } else if (now < g_toastUntil) {
         textRow(0, "Nudge speed:");
         oled.setFont(u8g2_font_helvB08_tr);
@@ -452,7 +872,6 @@ void drawOled()
             oled.drawBox(40 + i * 6, 26 - i * 3, 4, 4 + i * 3);
         }
         oled.setFont(u8g2_font_5x8_tf);
-        textRow(3, "");
     } else if (g_slewNow != 0.0f || g_slewTarget != 0.0f) {
         const bool fwd = (g_slewTarget != 0.0f ? g_slewTarget : g_slewNow) > 0;
         textRow(0, fwd ? "Nudging  >>" : "<<  Nudging");
@@ -463,23 +882,36 @@ void drawOled()
             const int x = fwd ? ((g_frame * 2 + i * 11) % 64) : 63 - ((g_frame * 2 + i * 11) % 64);
             oled.drawBox(x, 19, 2, 2);
         }
-        textRow(3, "let go: stop");
+        textRow(3, g_webNudging ? "from phone" : "let go: stop");
     } else if (g_tracking) {
         textRow(0, "Following");
-        textRow(1, "the stars");
-        // twinkling star icon, top right
-        gui::drawStar(oled, 57, 4, (g_frame / 3) % 4 != 0);
-        gui::drawStar(oled, 61, 10, (g_frame / 3) % 4 == 2);
-        formatDuration(buf, sizeof buf, trackedSeconds());
-        textRow(2, buf);
+        if (g_moon) {
+            textRow(1, "the Moon");
+            drawMoonIcon(57, 6, 5);
+        } else {
+            textRow(1, "the stars");
+            // twinkling star icon, top right
+            gui::drawStar(oled, 57, 4, (g_frame / 3) % 4 != 0);
+            gui::drawStar(oled, 61, 10, (g_frame / 3) % 4 == 2);
+        }
+        if (g_cal.active && (now / 3000) % 2) {
+            textRow(2, "calibrating");
+        } else {
+            formatDuration(buf, sizeof buf, trackedSeconds());
+            textRow(2, buf);
+        }
         const uint32_t hint = (now / 4000) % 3;
-        textRow(3, hint == 0 ? "B: pause" : (hint == 1 ? "hold A or C" : "to nudge"));
+        textRow(3, hint == 0 ? "@ pause" : (hint == 1 ? "hold << >>" : "to nudge"));
     } else {
         textRow(0, "Paused");
-        gui::drawStar(oled, 58, 4, (g_frame / 5) % 6 == 0);
+        if (g_moon) {
+            drawMoonIcon(58, 5, 4);
+        } else {
+            gui::drawStar(oled, 58, 4, (g_frame / 5) % 6 == 0);
+        }
         textRow(1, "Ready when");
         textRow(2, "you are!");
-        textRow(3, (now / 4000) % 2 ? "C: tips" : "B: start");
+        textRow(3, (now / 4000) % 2 ? "tap >>: more" : "@ start");
     }
     oled.sendBuffer();
 }
@@ -544,6 +976,111 @@ void printDisplayStatus()
                    static_cast<unsigned long>(g_oledReinits));
 }
 
+// ---------------------------------------------------------------------------------------
+// Phone app: a small web server. The page (web_page.h) polls /api/status once a second and
+// sends button presses to /api/cmd, which runs the same commands as the console.
+WebServer web(80);
+
+String jsonEscape(const String &s)
+{
+    String out;
+    for (size_t i = 0; i < s.length(); i++) {
+        const char c = s[i];
+        if (c == '"' || c == '\\') out += '\\';
+        if (c >= 0x20) out += c;
+    }
+    return out;
+}
+
+String statusJson()
+{
+    char buf[1400];
+    const bool fault = g_faultShown || !g_driverOk;
+    const double calT = g_cal.active ? calElapsedS() : g_cal.elapsedS;
+    snprintf(buf, sizeof buf,
+             "{\"tracking\":%s,\"enabled\":%s,\"moon\":%s,\"dir\":%d,\"speed\":%u,\"nudge\":%.2f,"
+             "\"tracked_s\":%lu,\"fault\":%s,\"driver_ok\":%s,"
+             "\"cal\":{\"active\":%s,\"elapsed_s\":%.0f,\"nudge_arcsec\":%.1f,\"has_result\":%s,"
+             "\"ppm\":%.2f,\"pm10\":%.1f,\"note\":\"%s\"},"
+             "\"cfg\":{\"teeth\":%.0f,\"starts\":%.0f,\"belt\":%.4g,\"motor\":%.0f,\"microsteps\":%u,"
+             "\"trim\":%.2f,\"current_ma\":%u,\"trim_limit\":%.0f},"
+             "\"rate\":{\"steps_per_rev\":%.0f,\"sidereal_hz\":%.6f,\"lunar_factor\":%.6f,"
+             "\"arcsec_per_step\":%.5f,\"max_x\":%.1f},"
+             "\"net\":{\"hotspot\":%s,\"ip\":\"%s\",\"host\":\"%s\"},\"ra_err\":%.1f,\"uptime_s\":%lu,"
+             "\"build\":\"%s %s\"}",
+             g_tracking ? "true" : "false", g_enabled ? "true" : "false", g_moon ? "true" : "false",
+             g_trackSign, g_slewIndex, g_slewNow, static_cast<unsigned long>(trackedSeconds()),
+             fault ? "true" : "false", g_driverOk ? "true" : "false",
+             g_cal.active ? "true" : "false", calT, g_cal.active ? calNudgeArcsec() : 0.0,
+             g_cal.hasResult ? "true" : "false", g_cal.ppm, g_cal.plusMinus, jsonEscape(g_cal.note).c_str(),
+             g_gear.teeth, g_gear.starts, g_gear.belt, g_gear.motorSteps, MICROSTEPS, g_trimPpm,
+             RUN_CURRENT_MA, TRIM_LIMIT_PPM, g_stepsPerRaRev, g_siderealHz, LUNAR_FACTOR,
+             arcsecPerMicrostep(), maxMultiplier(), OtaSupport::hotspotActive() ? "true" : "false",
+             OtaSupport::ipAddress().c_str(), OTA_HOSTNAME, raErrorArcsec(),
+             static_cast<unsigned long>(millis() / 1000),
+             __DATE__, __TIME__);
+    return String(buf);
+}
+
+void sendJson(int code, const String &body)
+{
+    web.sendHeader("Cache-Control", "no-store");
+    web.send(code, "application/json", body);
+}
+
+void webTask(void *)
+{
+    while (!OtaSupport::ready()) {
+        vTaskDelay(pdMS_TO_TICKS(500));
+    }
+    web.on("/", HTTP_GET, []() {
+        web.sendHeader("Cache-Control", "no-cache");
+        web.send_P(200, "text/html; charset=utf-8", WEB_PAGE);
+    });
+    web.on("/icon.png", HTTP_GET, []() {
+        web.sendHeader("Cache-Control", "max-age=604800");
+        web.send_P(200, "image/png", reinterpret_cast<const char *>(WEB_ICON_PNG), sizeof WEB_ICON_PNG);
+    });
+    web.on("/api/status", HTTP_GET, []() {
+        String body;
+        {
+            StateLock lock(2000);
+            if (!lock.ok) {
+                sendJson(503, "{\"ok\":false,\"msg\":\"busy\"}");
+                return;
+            }
+            body = statusJson();
+        }
+        sendJson(200, body);
+    });
+    web.on("/api/cmd", HTTP_POST, []() {
+        String msg;
+        bool ok;
+        {
+            StateLock lock(2000);
+            if (!lock.ok) {
+                sendJson(503, "{\"ok\":false,\"msg\":\"The tracker is busy, try again\"}");
+                return;
+            }
+            ok = doCommand(web.arg("c"), msg);
+        }
+        sendJson(ok ? 200 : 400, String("{\"ok\":") + (ok ? "true" : "false") + ",\"msg\":\"" + jsonEscape(msg) + "\"}");
+    });
+    web.onNotFound([]() {
+        web.sendHeader("Location", "/");
+        web.send(302, "text/plain", "");
+    });
+    web.begin();
+    MDNS.addService("http", "tcp", 80);
+    Console.printf("[web] phone app at http://%s/ (or http://%s.local/)\r\n", OtaSupport::ipAddress().c_str(),
+                   OTA_HOSTNAME);
+    for (;;) {
+        web.handleClient();
+        vTaskDelay(pdMS_TO_TICKS(2));
+    }
+}
+
+// ---------------------------------------------------------------------------------------
 void uiTask(void *)
 {
     String line;
@@ -552,75 +1089,83 @@ void uiTask(void *)
 
     // Start-up animation; any button skips it
     gui::playSplash(oled, []() {
-        return digitalRead(BTN_NEXT) == LOW || digitalRead(BTN_ENTER) == LOW ||
-               digitalRead(BTN_MENU) == LOW;
+        return digitalRead(BTN_LEFT) == LOW || digitalRead(BTN_ENTER) == LOW ||
+               digitalRead(BTN_RIGHT) == LOW;
     });
     oled.setFont(u8g2_font_5x8_tf);
     // Don't let the press that skipped the splash also act as a click
-    while (digitalRead(BTN_NEXT) == LOW || digitalRead(BTN_ENTER) == LOW ||
-           digitalRead(BTN_MENU) == LOW) {
+    while (digitalRead(BTN_LEFT) == LOW || digitalRead(BTN_ENTER) == LOW ||
+           digitalRead(BTN_RIGHT) == LOW) {
         vTaskDelay(pdMS_TO_TICKS(10));
     }
     g_lastTouchMs = millis();
     lastRamp = millis();
 
     for (;;) {
-        updateEncoder();
-        btnNext.tick();
-        btnEnter.tick();
-        btnMenu.tick();
+        {
+            StateLock lock(1000);
+            updateEncoder();
+            btnLeft.tick();
+            btnEnter.tick();
+            btnRight.tick();
 
-        while (Console.available()) {
-            const int c = Console.read();
-            if (c == '\r' || c == '\n') {
-                handleCommand(line);
-                line = "";
-            } else if (c >= 0 && line.length() < 60) {
-                line += static_cast<char>(c);
+            while (Console.available()) {
+                const int c = Console.read();
+                if (c == '\r' || c == '\n') {
+                    handleCommand(line);
+                    line = "";
+                } else if (c >= 0 && line.length() < 60) {
+                    line += static_cast<char>(c);
+                }
             }
-        }
 
-        // Ramp the slew component toward its target
-        const uint32_t now = millis();
-        const float dt = (now - lastRamp) * 1e-3f;
-        lastRamp = now;
-        if (g_slewNow != g_slewTarget) {
-            const float step = RAMP_X_PER_S * dt;
-            g_slewNow = g_slewNow < g_slewTarget ? min(g_slewNow + step, g_slewTarget)
-                                                 : max(g_slewNow - step, g_slewTarget);
-            applyRate();
-        }
+            const uint32_t now = millis();
+            // Phone nudge dead-man: stop if the phone stops asking (lost Wi-Fi, page closed)
+            if (g_webNudging && static_cast<int32_t>(now - g_webNudgeUntil) > 0) {
+                g_webNudging = false;
+                g_slewTarget = 0.0f;
+            }
+            // Ramp the slew component toward its target
+            const float dt = (now - lastRamp) * 1e-3f;
+            lastRamp = now;
+            if (g_slewNow != g_slewTarget) {
+                const float step = RAMP_X_PER_S * dt;
+                g_slewNow = g_slewNow < g_slewTarget ? min(g_slewNow + step, g_slewTarget)
+                                                     : max(g_slewNow - step, g_slewTarget);
+                applyRate();
+            }
 
-        if (now - lastOled >= 100) {
-            if (g_tip >= 0 && now > g_tipUntil) {
-                g_tip = -1;
+            if (now - lastOled >= 100) {
+                if (g_page >= 0 && now > g_pageUntil) {
+                    g_page = PAGE_NONE;
+                }
+                if (!g_dimmed && now - g_lastTouchMs > DIM_AFTER_MS) {
+                    g_dimmed = true;
+                    oled.setContrast(DIM);
+                }
+                drawOled();
+                lastOled = now;
             }
-            if (!g_dimmed && now - g_lastTouchMs > DIM_AFTER_MS) {
-                g_dimmed = true;
-                oled.setContrast(DIM);
+            if (now - lastOledCheck >= 5000) {
+                checkDisplay(false);
+                lastOledCheck = now;
             }
-            drawOled();
-            lastOled = now;
-        }
-        if (now - lastOledCheck >= 5000) {
-            checkDisplay(false);
-            lastOledCheck = now;
-        }
-        if (g_watch && now - lastWatch >= 5000) {
-            printStatus();
-            lastWatch = now;
-        }
-        if (g_driverOk && now - lastFault >= 1000) {
-            lastFault = now;
-            const bool fault = driverFault();
-            if (fault && !faultReported) {
-                setEnabled(false);
-                g_faultShown = true;
-                g_dimmed = false;
-                oled.setContrast(BRIGHT);
-                Console.println("DRIVER FAULT (overtemperature or short): driver disabled");
+            if (g_watch && now - lastWatch >= 5000) {
+                printStatus();
+                lastWatch = now;
             }
-            faultReported = fault;
+            if (g_driverOk && now - lastFault >= 1000) {
+                lastFault = now;
+                const bool fault = driverFault();
+                if (fault && !faultReported) {
+                    setEnabled(false);
+                    g_faultShown = true;
+                    g_dimmed = false;
+                    oled.setContrast(BRIGHT);
+                    Console.println("DRIVER FAULT (overtemperature or short): driver disabled");
+                }
+                faultReported = fault;
+            }
         }
         vTaskDelay(pdMS_TO_TICKS(5));
     }
@@ -640,6 +1185,8 @@ void setup()
     pinMode(SPREAD_PIN, OUTPUT);
     digitalWrite(SPREAD_PIN, LOW);
 
+    g_lock = xSemaphoreCreateRecursiveMutex();
+
     Serial.begin(115200);
     delay(200);
     Console.println("\nGemma's Telescope Tracker (Phase 3 sidereal tracking firmware)");
@@ -649,6 +1196,9 @@ void setup()
     TmcSerial.begin(115200, SERIAL_8N1, TMC_RX, TMC_TX);
     delay(50);
     g_driverOk = configureDriver();
+
+    g_prefs.begin("tracker", false);
+    loadSettings();
 
     pinMode(MT_CS, OUTPUT);
     digitalWrite(MT_CS, HIGH);
@@ -664,40 +1214,54 @@ void setup()
     // Middle: start / pause tracking
     btnEnter.attachClick([]() {
         if (touch()) return;
-        g_tip = -1;
+        g_page = PAGE_NONE;
         setTracking(!g_tracking);
     });
-    // Top tap: change nudge speed
-    btnNext.attachClick([]() {
+    // << tap: change nudge speed
+    btnLeft.attachClick([]() {
         if (touch()) return;
-        g_tip = -1;
-        g_slewIndex = (g_slewIndex + 1) % (sizeof SLEW_STEPS / sizeof SLEW_STEPS[0]);
+        g_page = PAGE_NONE;
+        g_slewIndex = (g_slewIndex + 1) % NUM_SPEEDS;
         g_toastUntil = millis() + 2000;
         Console.printf("slew N = x%.0f (%s)\r\n", SLEW_STEPS[g_slewIndex], SPEED_NAMES[g_slewIndex]);
     });
-    // Bottom tap: next tip
-    btnMenu.attachClick([]() {
+    // >> tap: next page (Stars/Moon, Phone, Direction, tips)
+    btnRight.attachClick([]() {
         if (touch()) return;
-        g_tip = (g_tip + 1) % 5;
-        g_tipUntil = millis() + 10000;
+        g_page = (g_page + 1) % NUM_PAGES;
+        g_pageUntil = millis() + (g_page >= PAGE_TIP1 ? 10000 : (g_page == PAGE_PHONE ? 30000 : 20000));
     });
-    // Hold top / bottom: nudge (switches the motor on if needed)
-    btnNext.attachLongPressStart([]() {
+    // Hold << / >>: nudge that way (switches the motor on if needed)
+    btnLeft.attachLongPressStart([]() {
         if (touch()) return;
-        g_tip = -1;
+        g_page = PAGE_NONE;
         if (!g_enabled) setEnabled(true);
-        if (g_enabled) g_slewTarget = SLEW_STEPS[g_slewIndex];
+        if (g_enabled) g_slewTarget = nudgeRate(-1);  // << button
     });
-    btnMenu.attachLongPressStart([]() {
+    btnRight.attachLongPressStart([]() {
         if (touch()) return;
-        g_tip = -1;
+        g_page = PAGE_NONE;
         if (!g_enabled) setEnabled(true);
-        if (g_enabled) g_slewTarget = -SLEW_STEPS[g_slewIndex];
+        if (g_enabled) g_slewTarget = nudgeRate(1);  // >> button
     });
-    btnNext.attachLongPressStop([]() { g_slewTarget = 0.0f; });
-    btnMenu.attachLongPressStop([]() { g_slewTarget = 0.0f; });
-    btnNext.setPressMs(400);
-    btnMenu.setPressMs(400);
+    btnLeft.attachLongPressStop([]() { g_slewTarget = 0.0f; });
+    btnRight.attachLongPressStop([]() { g_slewTarget = 0.0f; });
+    // Hold B on a settings page: change it (ignored elsewhere)
+    btnEnter.attachLongPressStart([]() {
+        if (touch()) return;
+        if (g_page == PAGE_TARGET) {
+            setMoon(!g_moon);
+        } else if (g_page == PAGE_DIRECTION) {
+            setTrackSign(-g_trackSign);
+        } else {
+            return;
+        }
+        g_savedUntil = millis() + 2500;
+        g_pageUntil = millis() + 20000;
+    });
+    btnEnter.setPressMs(800);
+    btnLeft.setPressMs(400);
+    btnRight.setPressMs(400);
 
     // 80 MHz APB / 80 = 1 MHz timer clock; alarm every 25 counts = 40 kHz.
     // IRAM interrupt so stepping continues while flash is busy.
@@ -709,9 +1273,10 @@ void setup()
     if (g_driverOk) {
         printRate();
     }
-    Console.println("driver OFF. \"track\" (or ENTER) starts tracking. \"help\" for commands.");
+    Console.println("driver OFF. \"track\" (or B) starts tracking. \"help\" for commands.");
 
     xTaskCreatePinnedToCore(uiTask, "ui", 8192, nullptr, 1, nullptr, 1);
+    xTaskCreatePinnedToCore(webTask, "web", 8192, nullptr, 1, nullptr, 0);
 }
 
 void loop() { vTaskDelay(pdMS_TO_TICKS(1000)); }

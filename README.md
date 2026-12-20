@@ -24,6 +24,10 @@ This uploads to `ota_host` from `secrets.ini`. The first time, Windows Firewall 
 to allow Python: allow it on private networks, because the board connects back to your PC
 during the upload.
 
-- **Recovery:** if a sketch hangs or crashes before Wi-Fi starts, hold **MENU** while pressing
+- **Recovery:** if a sketch hangs or crashes before Wi-Fi starts, hold **`<<`** (GPIO35) while pressing
   **RST**. The board switches the motor driver off and only waits for an upload.
+- **No home Wi-Fi:** if the board can't join `wifi_ssid` within 20 s of power-on, it makes its
+  own hotspot (`hotspot_ssid` / `hotspot_password`) at 192.168.4.1 and takes uploads there.
+- **Phone app:** the `tracker` sketch serves Gemma's phone app on port 80. See
+  [docs/phase3-tracking.md](docs/phase3-tracking.md#phone-app).
 - **`ota_base`** is the idle "bootloader" sketch: driver off, waiting for uploads.
