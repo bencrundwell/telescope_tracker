@@ -10,7 +10,7 @@ can check it.
 
 | Quantity | Value | Source / status |
 | --- | --- | --- |
-| RA worm wheel | 100 teeth | Forum figure for the EQ2. **Not confirmed.** |
+| RA worm wheel | 144 teeth | Measured: 10 worm turns moved the RA setting circle 1 h 40 m (24 h ÷ 10 min per turn). |
 | Worm starts | 1 | Typical. **Check the worm has a single thread.** |
 | Belt / pulley reduction | 1 (direct drive, flexible coupler) | Your plan. A 20T→60T GT2 belt would be 3. |
 | Motor full steps per revolution | 200 | Confirmed by the Phase 2 encoder check |
