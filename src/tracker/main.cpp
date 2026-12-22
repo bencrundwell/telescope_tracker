@@ -33,7 +33,7 @@
 // Mount gearing: defaults from Ben, NOT verified on the mount. They can be changed in the
 // phone app's Settings (saved in flash). Check them before trusting the rate.
 struct Gearing {
-    double teeth = 100.0;       // EQ2 RA worm wheel (forum figure, not a spec sheet)
+    double teeth = 144.0;       // EQ2 RA worm wheel (forum figure, not a spec sheet)
     double starts = 1.0;        // check the worm has a single thread
     double belt = 1.0;          // direct drive. 20T->60T GT2 belt would be 3.0
     double motorSteps = 200.0;  // confirmed by the Phase 2 encoder check
