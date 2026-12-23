@@ -124,17 +124,17 @@ void playSplash(U8G2 &d, bool (*skip)())
         if (frameWait(start, f + 1, skip)) return;
     }
 
-    // 4. Beating heart and "Love Ben" (~3 s)
+    // 4. Beating heart and "Love Benjam" (~3 s)
     for (int s = 0; s < 75; s++, f++) {
         d.clearBuffer();
         drawTwinklingSky(d, f, kStarCount);
         d.setDrawColor(0);
-        d.drawBox(10, 0, 44, 32);
+        d.drawBox(3, 0, 58, 32);
         d.setDrawColor(1);
         const bool beat = (s % 20) < 4 || ((s % 20) >= 6 && (s % 20) < 9);  // lub-dub
         drawHeart(d, 32, 6, beat ? 4 : 3);
         d.setFont(u8g2_font_5x8_tf);
-        centreStr(d, 29, "Love Ben");
+        centreStr(d, 29, "Love Benjam");
         d.sendBuffer();
         if (frameWait(start, f + 1, skip)) return;
     }

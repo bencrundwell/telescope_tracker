@@ -6,7 +6,7 @@
 namespace gui {
 
 // Start-up animation: stars appear and twinkle, a shooting star crosses, the title,
-// then a beating heart with "Love Ben". About 10 s. Returns early if skip() returns true.
+// then a beating heart with "Love Benjam". About 10 s. Returns early if skip() returns true.
 void playSplash(U8G2 &d, bool (*skip)());
 
 // Small drawing helpers shared with the main screens

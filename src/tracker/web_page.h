@@ -41,7 +41,8 @@ html.red .hero{background:radial-gradient(120% 90% at 50% 0%,#2a0505 0%,#120000 
 @keyframes tw{50%{opacity:.25}}
 #shoot{opacity:0;animation:shoot 11s ease-in 3s infinite}
 @keyframes shoot{0%{opacity:0;transform:translate(0,0)}2%{opacity:1}9%{opacity:0;transform:translate(-150px,60px)}100%{opacity:0}}
-#moon{transition:opacity .6s}
+#moon,#bigstar,#planetart{transition:opacity .6s}
+html.red #planetart{filter:url(#redonly)}
 .status{padding:12px 16px 16px}
 .status h2{margin:0;font-size:24px;font-weight:700}
 .status p{margin:2px 0 0;color:var(--muted);font-size:15px;min-height:21px}
@@ -50,6 +51,7 @@ html.red .hero{background:radial-gradient(120% 90% at 50% 0%,#2a0505 0%,#120000 
 .seg{display:flex;background:var(--card);border:1px solid var(--line);border-radius:14px;padding:4px;gap:4px;margin-top:12px}
 .seg button{flex:1;border:0;background:none;color:var(--muted);font:inherit;font-weight:600;border-radius:10px;min-height:44px;font-size:16px}
 .seg button.on{background:var(--btn);color:var(--text);box-shadow:0 1px 6px rgba(0,0,0,.35)}
+#planet .btn{flex:1 0 22%;font-size:14px;padding:0 4px}#planet .btn.on{background:linear-gradient(180deg,#ffe08a,#ffc94d);color:#1b1640}html.red #planet .btn.on{background:#d94040;color:#1a0000}
 .seg.small button{min-height:38px;font-size:14px}
 .big{display:flex;align-items:center;justify-content:center;gap:10px;width:100%;margin-top:12px;min-height:64px;border:0;border-radius:20px;
 font:inherit;font-size:21px;font-weight:700;color:#1b1640;background:linear-gradient(180deg,#ffe08a,#ffc94d);box-shadow:0 6px 20px rgba(255,201,77,.25)}
@@ -60,8 +62,8 @@ html.red .big{color:#1a0000;background:linear-gradient(180deg,#ff6b6b,#d94040)}
 .card h3{margin:0 0 4px;font-size:17px}
 .card p,.card li{color:var(--muted);font-size:15px;margin:4px 0}
 .card ol{padding-left:20px;margin:6px 0}
-.nudge{display:flex;gap:12px;margin-top:10px}
-.nudge button{flex:1;min-height:84px;border-radius:18px;border:1px solid var(--line);background:var(--btn);color:var(--text);font-size:34px;font-weight:700;touch-action:none}
+.nudge{display:flex;gap:14px;margin:10px -8px 0}
+.nudge button{flex:1;min-height:240px;border-radius:18px;border:1px solid var(--line);background:var(--btn);color:var(--text);font-size:84px;font-weight:700;touch-action:none}
 .nudge button.on{background:var(--accent);color:#0b0d26;transform:scale(.97)}
 .tip{color:var(--muted);text-align:center;font-size:14px;margin:16px 8px 0;min-height:40px}
 .row{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:8px 0;border-top:1px solid var(--line)}
@@ -110,6 +112,9 @@ footer b{color:var(--pink)}
       <g id="shoot"><line x1="290" y1="18" x2="318" y2="8" stroke="#dfe4ff" stroke-width="1.5" stroke-linecap="round" opacity=".7"/><circle cx="290" cy="18" r="2" fill="#fff"/></g>
       <g id="moon" opacity="0"><mask id="mm"><rect width="320" height="150" fill="#fff"/><circle cx="262" cy="40" r="22" fill="#000"/></mask>
         <circle cx="250" cy="50" r="24" fill="#f5e8be" mask="url(#mm)"/></g>
+      <defs><radialGradient id="shade" cx=".35" cy=".3" r=".8"><stop offset=".3" stop-color="#000" stop-opacity="0"/><stop offset="1" stop-color="#05061a" stop-opacity=".75"/></radialGradient>
+        <filter id="redonly"><feColorMatrix values=".35 .4 .1 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 1 0"/></filter></defs>
+      <g id="planetart" opacity="0"></g>
       <polygon id="bigstar" fill="#ffd666" points="160,58 166,74 183,74 169,84 174,100 160,90 146,100 151,84 137,74 154,74"/>
     </svg>
     <div class="status"><h2 id="title">Connecting&hellip;</h2><p id="sub">Looking for the telescope</p></div>
@@ -117,7 +122,11 @@ footer b{color:var(--pink)}
   <div class="banner" id="banner"></div>
 
   <div class="seg" id="target">
-    <button data-m="stars">&#9733; Stars</button><button data-m="moon">&#9790; Moon</button>
+    <button data-m="stars">&#9733; Stars</button><button data-m="moon">&#9790; Moon</button><button data-m="planets">&#9679; Planets</button>
+  </div>
+  <div id="planets" style="display:none">
+    <div class="btns" id="planet"></div>
+    <p class="tip" id="planethint"></p>
   </div>
   <button class="big" id="go"><span class="sym">&#9851;&#xFE0E;</span><span id="golabel">Start following</span></button>
 
@@ -131,7 +140,7 @@ footer b{color:var(--pink)}
     <p id="speedhint" style="margin-top:8px"></p>
   </div>
   <p class="tip" id="tip"></p>
-  <footer>Made with love by Ben <b>&#9829;</b></footer>
+  <footer>Made with love by Benjam <b>&#9829;</b></footer>
 </section>
 
 <section class="view" id="v-set">
@@ -186,6 +195,15 @@ footer b{color:var(--pink)}
     </div>
 
     <div class="card">
+      <h3>Motor current</h3>
+      <p>If the motor skips, raise this a step at a time. More current makes the motor hotter, and nothing measures its temperature: feel it after 30 minutes. Warm is fine; if it's too hot to keep a finger on, turn this down.</p>
+      <div class="row"><label>Set to</label><span class="num" id="cur" style="font-size:22px">&ndash;</span></div>
+      <div class="kv" id="cur-info"></div>
+      <p id="cur-hot" style="color:var(--bad)"></p>
+      <div class="btns"><button class="btn" data-c="-100">&minus;100</button><button class="btn" data-c="-50">&minus;50</button><button class="btn" data-c="50">+50</button><button class="btn" data-c="100">+100</button></div>
+    </div>
+
+    <div class="card">
       <h3>Gearing</h3>
       <p>Only change these if the mount or motor changes.</p>
       <div class="row"><label>Worm wheel teeth<small>EQ2: 100 (not yet checked)</small></label><input id="g-teeth" type="number" inputmode="numeric"></div>
@@ -199,7 +217,6 @@ footer b{color:var(--pink)}
     <div class="card">
       <h3>About</h3>
       <div class="kv" id="about"></div>
-      <p style="margin-top:8px">The motor current is fixed in the firmware for safety and can't be changed here.</p>
       <div class="btns"><button class="btn" id="relock">Lock settings</button></div>
     </div>
   </div>
@@ -214,6 +231,45 @@ const SPEEDS=[['gentle','for centring things'],['slow','for small moves'],['fast
 const TIPS=['Point the mount\u2019s axis at Polaris before you start.','Use gentle to centre things and zoom to find them.',
  'Moon mode follows the Moon, which drifts slowly against the stars.','Red light (top right) keeps your eyes used to the dark.',
  'Add this to your Home Screen: tap Share, then Add to Home Screen.','The tracker\u2019s >> button shows the Wi-Fi details for your phone.'];
+// Planet rates. Positions come from JPL's approximate Keplerian elements (Standish, 1800-2050):
+// a (au), e, I, L, long. of perihelion, long. of node (deg), then the change of each per century.
+const EL={mercury:[.38709927,.20563593,7.00497902,252.2503235,77.45779628,48.33076593,.00000037,.00001906,-.00594749,149472.67411175,.16047689,-.12534081],
+ venus:[.72333566,.00677672,3.39467605,181.9790995,131.60246718,76.67984255,.0000039,-.00004107,-.0007889,58517.81538729,.00268329,-.27769418],
+ earth:[1.00000261,.01671123,-.00001531,100.46457166,102.93768193,0,.00000562,-.00004392,-.01294668,35999.37244981,.32327364,0],
+ mars:[1.52371034,.0933941,1.84969142,-4.55343205,-23.94362959,49.55953891,.00001847,.00007882,-.00813131,19140.30268499,.44441088,-.29257343],
+ jupiter:[5.202887,.04838624,1.30439695,34.39644051,14.72847983,100.47390909,-.00011607,-.00013253,-.00183714,3034.74612775,.21252668,.20469106],
+ saturn:[9.53667594,.05386179,2.48599187,49.95424423,92.59887831,113.66242448,-.0012506,-.00050991,.00193609,1222.49362201,-.41897216,-.28867794],
+ uranus:[19.18916464,.04725744,.77263783,313.23810451,170.9542763,74.01692503,-.00196176,-.00004397,-.00242939,428.48202785,.40805281,.04240589],
+ neptune:[30.06992276,.00859048,1.77004347,-55.12002969,44.96476227,131.78422574,.00026291,.00005105,.00035372,218.45945325,-.32241464,-.00508664]};
+const D=Math.PI/180;
+function helio(p,T){const q=EL[p],v=i=>q[i]+q[i+6]*T,a=v(0),e=v(1),I=v(2)*D,L=v(3),w=v(4),O=v(5)*D,M=((L-w)%360)*D,o=w*D-O;
+ let E=M;for(let i=0;i<20;i++)E-=(E-e*Math.sin(E)-M)/(1-e*Math.cos(E));
+ const x=a*(Math.cos(E)-e),y=a*Math.sqrt(1-e*e)*Math.sin(E),co=Math.cos(o),so=Math.sin(o),cO=Math.cos(O),sO=Math.sin(O),cI=Math.cos(I),sI=Math.sin(I);
+ return [(co*cO-so*sO*cI)*x+(-so*cO-co*sO*cI)*y,(co*sO+so*cO*cI)*x+(-so*sO+co*cO*cI)*y,so*sI*x+co*sI*y]}
+function raDeg(p,ms){const T=(ms/864e5+2440587.5-2451545)/36525,a=helio(p,T),b=helio('earth',T),x=a[0]-b[0],y=a[1]-b[1],z=a[2]-b[2],k=23.43928*D;
+ return Math.atan2(y*Math.cos(k)-z*Math.sin(k),x)/D}
+// The sky turns 360.98565 deg a day; a planet moving east by d deg a day needs that much less.
+function planetFactor(p,ms){const h=216e5;let d=raDeg(p,ms+h)-raDeg(p,ms-h);d=((d+540)%360)-180;return 1-d*2/360.98565}
+// Planet pictures, drawn round (0,0). Not to scale. f = details clipped to the disc, b / a = behind / in front
+const el=(x,y,rx,ry,c,o)=>`<ellipse cx="${x}" cy="${y}" rx="${rx}" ry="${ry}" fill="${c}" opacity="${o||1}"/>`;
+const ring=(rx,ry,c,w,up)=>`<path d="M${-rx} 0A${rx} ${ry} 0 0 ${up?1:0} ${rx} 0" fill="none" stroke="${c}" stroke-width="${w}"/>`;
+const ART={
+ mercury:{r:20,c:'#a9a29b',f:el(-7,-6,4,4,'#8a837d')+el(6,3,5,5,'#8f8882')+el(-4,9,3,3,'#857e78')+el(9,-9,2.5,2.5,'#8a837d')+el(-13,3,2,2,'#c4beb7')},
+ venus:{r:25,c:'#f0d9a0',f:el(-4,-13,26,4,'#fff0c8',.7)+el(6,-3,26,3.5,'#d9b56e',.6)+el(-6,6,24,4,'#fff0c8',.6)+el(5,16,22,4,'#cfa65f',.6)},
+ mars:{r:23,c:'#d2623a',f:el(-6,2,11,5,'#9c4024',.8)+el(9,8,8,4,'#a84829',.8)+el(8,-7,6,3,'#b5522f',.8)+el(0,-22,9,4.5,'#fff')+el(0,23,6,3,'#fbe9e0')},
+ jupiter:{r:29,c:'#e6cfaa',f:el(0,-19,30,3.5,'#c79c6e',.8)+el(0,-8,30,4,'#b67a4e',.9)+el(0,2,30,2,'#f6e8cf')+el(0,9,30,4,'#b98056',.9)+el(0,20,30,3.5,'#cba57c',.8)+el(10,10,6,3.6,'#c8492f')},
+ saturn:{r:20,c:'#ecd59a',tilt:-14,f:el(0,-11,21,2.5,'#cfae6c',.8)+el(0,-3,21,2,'#f8e9bd')+el(0,7,21,2.5,'#cfae6c',.8),
+  b:ring(41,11,'#d9c08a',5,1)+ring(33,8.5,'#a88f5f',3,1),a:ring(41,11,'#d9c08a',5)+ring(33,8.5,'#a88f5f',3)},
+ uranus:{r:23,c:'#a5e3e6',tilt:80,f:el(0,-8,24,4,'#c8f3f3',.6)+el(0,9,24,4,'#7fcbd2',.6),b:ring(35,6,'#cdeff0',1,1),a:ring(35,6,'#cdeff0',1)},
+ neptune:{r:23,c:'#3f6fe0',f:el(0,-9,24,3,'#6b96f5',.7)+el(0,8,24,3.5,'#2c51b8',.8)+el(-7,2,5,3,'#213f96')+el(-6,-3,6,1.2,'#e8f0ff',.9)}};
+function planetArt(p){const q=ART[p];return `<g transform="translate(160 78) rotate(${q.tilt||0})">${q.b||''}<clipPath id="disc"><circle r="${q.r}"/></clipPath><circle r="${q.r}" fill="${q.c}"/><g clip-path="url(#disc)">${q.f}</g><circle r="${q.r}" fill="url(#shade)" transform="rotate(${-(q.tilt||0)})"/>${q.a||''}</g>`}
+let drawn='';
+const SIDEREAL_DPH=360/86164.09*3600; // the stars: 15.041 degrees an hour
+const cap=s=>s[0].toUpperCase()+s.slice(1),PLANETS=Object.keys(EL).filter(p=>p!=='earth');
+const pickPlanet=(p,q)=>cmd('planet '+p+' '+planetFactor(p,Date.now()).toFixed(7),q);
+let planetsOpen=false;
+$('#planet').innerHTML=PLANETS.map(p=>`<button class="btn" data-p="${p}">${cap(p)}</button>`).join('');
+
 let st=null,ok=false,unlocked=sessionStorage.getItem('u')==='1',busy=0,tipI=0;
 
 // sky
@@ -235,16 +291,19 @@ function render(){
  $('#dot').classList.toggle('on',ok);
  const b=$('#banner');
  if(!ok){$('#title').textContent='Can\u2019t reach it';$('#sub').textContent='Is the telescope on, and your phone on the same Wi-Fi?';b.classList.remove('show');return}
- const s=st,moon=s.moon,nud=Math.abs(s.nudge)>0.01;
- $('#hero').classList.toggle('go',s.tracking);$('#moon').setAttribute('opacity',moon?1:0);$('#bigstar').setAttribute('opacity',moon?.25:1);
+ const s=st,moon=s.moon,pl=s.planet||'',plan=!!pl||planetsOpen,who=pl?cap(pl):moon?'the Moon':'the stars',nud=Math.abs(s.nudge)>0.01;
+ $('#hero').classList.toggle('go',s.tracking);$('#moon').setAttribute('opacity',moon&&!plan?1:0);$('#bigstar').setAttribute('opacity',plan?0:moon?.25:1);
+ const art=pl||'saturn';if(plan&&drawn!==art){$('#planetart').innerHTML=planetArt(art);drawn=art}$('#planetart').setAttribute('opacity',plan?1:0);
  let t,sub;
  if(nud){t=s.nudge<0?'\u00ab Nudging':'Nudging \u00bb';sub=SPEEDS[s.speed][0]+' speed'}
- else if(s.tracking){t=moon?'Following the Moon':'Following the stars';sub=(s.cal.active?'Calibrating \u00b7 ':'')+'for '+fmt(s.tracked_s)}
+ else if(s.tracking){t='Following '+who;sub=(s.cal.active?'Calibrating \u00b7 ':'')+'for '+fmt(s.tracked_s)+' at '+(SIDEREAL_DPH*(pl?s.planet_factor:moon?s.rate.lunar_factor:1)).toFixed(3)+'\u00b0 per hour'}
  else{t='Paused';sub='Ready when you are!'}
  $('#title').textContent=t;$('#sub').textContent=sub;
- b.textContent=s.fault?'Oops! The motor stopped. Ask Ben for help.':'';b.classList.toggle('show',s.fault);
- $$('#target button').forEach(x=>x.classList.toggle('on',(x.dataset.m==='moon')===moon));
- $('#golabel').textContent=s.tracking?'Pause':(moon?'Start following the Moon':'Start following the stars');
+ b.textContent=s.fault?'Oops! The motor stopped. Ask Benjam for help.':s.skips?'The motor is skipping, so the view will drift. Check nothing is stuck or unbalanced, or raise the motor current in Settings. Tap to clear.':'';b.classList.toggle('show',s.fault||s.skips>0);
+ $$('#target button').forEach(x=>x.classList.toggle('on',x.dataset.m===(plan?'planets':moon?'moon':'stars')));
+ $('#planets').style.display=plan?'':'none';$$('#planet button').forEach(x=>x.classList.toggle('on',x.dataset.p===pl));
+ $('#planethint').textContent=pl?'Speed worked out for today\u2019s date.':'Pick a planet to follow.';
+ $('#golabel').textContent=s.tracking?'Pause':'Start following '+who;
  $('#go').classList.toggle('pause',s.tracking);
  $$('#speed button').forEach(x=>x.classList.toggle('on',+x.dataset.s===s.speed));
  $('#speedhint').textContent=SPEEDS[s.speed][0]+': '+SPEEDS[s.speed][1];
@@ -254,10 +313,14 @@ function renderSettings(){if(!st)return;const s=st,c=s.cal;
  $('#trim').textContent=(s.cfg.trim>0?'+':'')+s.cfg.trim.toFixed(1)+' ppm';
  $$('#dir button').forEach(x=>x.classList.toggle('on',(x.dataset.d==='normal')===(s.dir>0)));
  for(const k of ['teeth','starts','belt','motor']){const el=$('#g-'+k);if(document.activeElement!==el&&!el.dataset.dirty)el.value=s.cfg[k]}
+ $('#cur').textContent=s.cfg.current_ma+' mA';
+ $('#cur-info').innerHTML=`<span>Actual (driver steps)</span><b>${s.cfg.actual_ma} mA</b><span>Allowed</span><b>${s.cfg.min_ma}\u2013${s.cfg.max_ma} mA</b><span>Motor skips</span><b>${s.enc_ok?s.skips:'can\u2019t check: no magnet'}</b>`;
+ $('#cur-hot').textContent=s.cfg.hot?'The motor driver is too hot: turn the current down.':'';
+ $$('[data-c]').forEach(b=>{const v=s.cfg.current_ma+ +b.dataset.c;b.disabled=v<s.cfg.min_ma||v>s.cfg.max_ma});
  preview();
  $('#cal-idle').style.display=!c.active&&!c.has_result?'':'none';$('#cal-run').style.display=c.active?'':'none';$('#cal-res').style.display=!c.active&&c.has_result?'':'none';
- $('#cal-note').textContent=c.note?'Last calibration stopped: '+c.note+'.':(s.moon?'Switch to Stars first.':(!s.tracking?'Start following the stars first.':''));
- $('#cal-start').disabled=s.moon||!s.tracking;
+ $('#cal-note').textContent=c.note?'Last calibration stopped: '+c.note+'.':(s.moon||s.planet?'Switch to Stars first.':(!s.tracking?'Start following the stars first.':''));
+ $('#cal-start').disabled=s.moon||!!s.planet||!s.tracking;
  if(c.active){$('#cal-time').textContent=mmss(c.elapsed_s);$('#cal-nudge').textContent=(c.nudge_arcsec>0?'+':'')+c.nudge_arcsec.toFixed(0)+'\u2033';
   $('#cal-acc').textContent=c.elapsed_s>5?'\u00b1'+(10/(15.041*c.elapsed_s)*1e6).toFixed(0)+' ppm':'\u2013';$('#cal-finish').disabled=c.elapsed_s<120}
  if(c.has_result){const p=c.ppm;$('#cal-ppm').textContent=(p>0?'+':'')+p.toFixed(1)+' ppm';
@@ -269,15 +332,18 @@ function renderSettings(){if(!st)return;const s=st,c=s.cal;
  $('#about').innerHTML=`<span>Network</span><b>${s.net.hotspot?'Hotspot':'Home Wi-Fi'}</b><span>Address</span><b>${s.net.ip}</b>`+
   `<span>Motor current</span><b>${s.cfg.current_ma} mA</b><span>Microsteps</span><b>${s.cfg.microsteps}</b>`+
   `<span>Steps per RA turn</span><b>${s.rate.steps_per_rev.toLocaleString('en-GB')}</b><span>Star speed</span><b>${s.rate.sidereal_hz.toFixed(4)} steps/s</b>`+
-  `<span>Moon speed</span><b>\u00d7${s.rate.lunar_factor.toFixed(6)}</b><span>Per microstep</span><b>${s.rate.arcsec_per_step.toFixed(3)}\u2033</b>`+
+  `<span>Moon speed</span><b>\u00d7${s.rate.lunar_factor.toFixed(6)}</b>${s.planet?`<span>${cap(s.planet)} speed</span><b>\u00d7${s.planet_factor.toFixed(6)}</b>`:''}<span>Per microstep</span><b>${s.rate.arcsec_per_step.toFixed(3)}\u2033</b>`+
   `<span>Fastest nudge</span><b>\u00d7${s.rate.max_x.toFixed(0)}</b><span>Firmware</span><b>${s.build}</b>`}
 
 function preview(){const v=k=>parseFloat($('#g-'+k).value)||0,steps=v('motor')*(st?st.cfg.microsteps:256)*v('teeth')/(v('starts')||1)*v('belt');
  $('#g-preview').innerHTML=steps>0?`<span>Steps per RA turn</span><b>${Math.round(steps).toLocaleString('en-GB')}</b><span>Star speed</span><b>${(steps/86164.09).toFixed(4)} steps/s</b><span>Per microstep</span><b>${(1296000/steps).toFixed(3)}\u2033</b>`:''}
 
 // controls
-$('#go').onclick=()=>cmd('toggle');
-$$('#target button').forEach(b=>b.onclick=()=>cmd('mode '+b.dataset.m));
+// Refresh a planet's rate before starting, in case it was picked days ago
+$('#go').onclick=async()=>{if(st&&st.planet&&!st.tracking&&!await pickPlanet(st.planet,true))return;cmd('toggle')};
+$$('#planet button').forEach(b=>b.onclick=()=>pickPlanet(b.dataset.p));
+$('#banner').onclick=()=>{if(st&&!st.fault&&st.skips)cmd('skips clear',true)};
+$$('#target button').forEach(b=>b.onclick=()=>{planetsOpen=b.dataset.m==='planets';if(planetsOpen)render();else cmd('mode '+b.dataset.m)});
 $$('#speed button').forEach(b=>b.onclick=()=>cmd('speed '+b.dataset.s,true));
 function hold(btn,d){let t=null;const send=()=>cmd('nudge '+d,true);
  const stop=()=>{if(!t)return;clearInterval(t);t=null;btn.classList.remove('on');cmd('nudge 0',true)};
@@ -300,6 +366,8 @@ $('#cal-cancel').onclick=()=>{if(confirm('Stop calibrating?'))cmd('cal cancel')}
 $('#cal-apply').onclick=()=>cmd('cal apply');$('#cal-discard').onclick=()=>cmd('cal cancel');
 $$('[data-t]').forEach(b=>b.onclick=()=>st&&cmd('trim '+(st.cfg.trim+ +b.dataset.t).toFixed(2)));
 $('#trim-set').onclick=()=>{const v=$('#trim-in').value;if(v!=='')cmd('trim '+v)};$('#trim-zero').onclick=()=>cmd('trim 0');
+$$('[data-c]').forEach(b=>b.onclick=()=>{if(!st)return;const v=st.cfg.current_ma+ +b.dataset.c;
+ if(+b.dataset.c>0&&v>800&&!confirm(`Set ${v} mA? The motor\u2019s rating isn\u2019t known, so check how hot it gets.`))return;cmd('current '+v)});
 $$('#dir button').forEach(b=>b.onclick=()=>cmd('dir '+b.dataset.d));
 ['teeth','starts','belt','motor'].forEach(k=>{const el=$('#g-'+k);el.addEventListener('input',()=>{el.dataset.dirty=1;preview()});el.addEventListener('change',()=>{el.dataset.dirty=1;preview()})});
 $('#g-save').onclick=async()=>{if(!st)return;let changed=0,good=true;

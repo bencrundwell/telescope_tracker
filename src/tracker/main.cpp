@@ -30,7 +30,7 @@
 #include <soc/gpio_struct.h>
 
 // ---------------------------------------------------------------------------------------
-// Mount gearing: defaults from Ben, NOT verified on the mount. They can be changed in the
+// Mount gearing: defaults from Benjam, NOT verified on the mount. They can be changed in the
 // phone app's Settings (saved in flash). Check them before trusting the rate.
 struct Gearing {
     double teeth = 144.0;       // EQ2 RA worm wheel (forum figure, not a spec sheet)
@@ -47,11 +47,19 @@ constexpr double SIDEREAL_ARCSEC_PER_S = 1296000.0 / SIDEREAL_DAY_S;  // 15.041"
 // about 14.49"/s. Its real rate varies through the month, so expect a slow drift.
 constexpr double SIDEREAL_MONTH_S = 27.321661 * 86400.0;
 constexpr double LUNAR_FACTOR = 1.0 - SIDEREAL_DAY_S / SIDEREAL_MONTH_S;
+// Planets: their rate changes from day to day and the board has no clock, so the phone app
+// works it out from its own date and sends it. Real rates stay within 1 % of sidereal.
+const char *const PLANETS[] = {"mercury", "venus", "mars", "jupiter", "saturn", "uranus", "neptune"};
+constexpr double PLANET_FACTOR_MIN = 0.99, PLANET_FACTOR_MAX = 1.01;
 
-// Driver current: unchanged from Phase 2 (agreed 600 mA RMS requested, 581 mA read back).
-// Deliberately NOT adjustable from the phone app.
+// Driver run current, mA RMS. Set from the phone app (Settings, Motor current) and saved in
+// flash; this is the default. Raised from 600 because the motor skipped steps on the mount.
+// The limit is a judgement, not a rating: the motor's rating is unknown and nothing measures
+// its temperature. At 1200 mA the coils make about 5 W (2 x I^2 x 1.8 ohm).
 constexpr float R_SENSE = 0.11f;
-constexpr uint16_t RUN_CURRENT_MA = 600;
+constexpr uint16_t DEFAULT_CURRENT_MA = 700;
+constexpr uint16_t MIN_CURRENT_MA = 300;
+constexpr uint16_t MAX_CURRENT_MA = 1200;
 constexpr float HOLD_FRACTION = 0.5f;
 
 // Stepping engine
@@ -142,11 +150,17 @@ double g_siderealHz = 0.0;
 double g_trimPpm = 0.0;     // rate trim from calibration (saved)
 int g_trackSign = 1;        // tracking direction: depends on hemisphere/mounting (saved)
 bool g_moon = false;        // following the Moon instead of the stars (saved)
+const char *g_planet = "";  // planet being followed, or "". Not saved: the rate goes out of date
+double g_planetFactor = 1.0;
 bool g_tracking = false;
 float g_slewTarget = 0.0f;  // signed slew, sidereal multiples, added to tracking
 float g_slewNow = 0.0f;     // ramped value
 uint8_t g_slewIndex = 1;    // index into SLEW_STEPS
 bool g_driverOk = false;
+uint16_t g_runCurrentMa = DEFAULT_CURRENT_MA;  // requested run current (saved)
+uint16_t g_actualCurrentMa = 0;                // what the driver's coarse steps give
+uint32_t g_skips = 0;                          // skips seen since tracking started or cleared
+bool g_driverHot = false;                      // driver chip overtemperature warning
 bool g_enabled = false;
 uint32_t g_trackStartMs = 0;
 uint32_t g_trackedMs = 0;   // accumulated tracking time
@@ -161,7 +175,8 @@ void recomputeGearing()
     g_stepsPerRaRev = g_gear.motorSteps * MICROSTEPS * gearRatio();
     g_siderealHz = g_stepsPerRaRev / SIDEREAL_DAY_S;
 }
-double targetFactor() { return g_moon ? LUNAR_FACTOR : 1.0; }
+double targetFactor() { return g_moon ? LUNAR_FACTOR : (g_planet[0] ? g_planetFactor : 1.0); }
+const char *targetName() { return g_moon ? "Moon" : (g_planet[0] ? g_planet : "stars"); }
 // Keep slews below 80 % of the ISR's maximum step rate, whatever the gearing
 float maxMultiplier() { return static_cast<float>(min(static_cast<double>(MAX_MULTIPLIER), 0.8 * TICK_HZ / g_siderealHz)); }
 float nudgeRate(int sign) { return sign * min(SLEW_STEPS[g_slewIndex], maxMultiplier()); }
@@ -253,6 +268,7 @@ void setTracking(bool on)
     }
     g_tracking = on;
     if (on) {
+        g_skips = 0;
         g_trackStartMs = millis();
     } else {
         g_trackedMs += millis() - g_trackStartMs;
@@ -275,9 +291,20 @@ void setMoon(bool moon)
 {
     if (moon) calCancel("switched to the Moon");
     g_moon = moon;
+    g_planet = "";
     applyRate();
     g_prefs.putBool("moon", g_moon);
     Console.printf("following the %s (x%.6f sidereal), saved\r\n", g_moon ? "Moon" : "stars", targetFactor());
+}
+
+void setPlanet(const char *planet, double factor)
+{
+    calCancel("switched to a planet");
+    g_moon = false;
+    g_planet = planet;
+    g_planetFactor = factor;
+    applyRate();
+    Console.printf("following %s (x%.6f sidereal) until switched off\r\n", g_planet, factor);
 }
 
 void setTrim(double ppm)
@@ -305,6 +332,8 @@ void loadSettings()
     g_gear.starts = g_prefs.getDouble("starts", def.starts);
     g_gear.belt = g_prefs.getDouble("belt", def.belt);
     g_gear.motorSteps = g_prefs.getDouble("motor", def.motorSteps);
+    const uint16_t ma = g_prefs.getUShort("run_ma", DEFAULT_CURRENT_MA);
+    g_runCurrentMa = ma >= MIN_CURRENT_MA && ma <= MAX_CURRENT_MA ? ma : DEFAULT_CURRENT_MA;
     recomputeGearing();
     applyRate();
 }
@@ -352,13 +381,77 @@ double commandedMotorDeg() { return (g_microstepCount - g_stepZero) * 360.0 / (g
 double measuredMotorDeg() { return g_encSign * (encoderDeg() - g_encZeroDeg); }
 // Motor-shaft error expressed at the RA axis, arcseconds
 double raErrorArcsec() { return (measuredMotorDeg() - commandedMotorDeg()) * 3600.0 / gearRatio(); }
+bool g_skipArmed = false;  // false = take a new reference before checking for skips
 void zeroEncoder()
 {
     g_stepZero = g_microstepCount;
     g_encZeroDeg = encoderDeg();
+    g_skipArmed = false;
+}
+
+// Skipped-step check. A rotor that loses its place lands a whole electrical cycle (4 full
+// steps, 7.2 deg at 200 steps/rev) away, so skips are counted in those units. It counts one
+// at 3/4 of a cycle (5.4 deg) held for 300 ms: above the normal load lag and the 3.5 deg
+// encoder glitch seen in Phase 2. The reference is taken 300 ms after the motor switches on,
+// because the rotor can be anywhere before that. Call straight after updateEncoder().
+void checkSkips()
+{
+    static uint32_t since = 0;      // when the motor came on, or the error went over the limit
+    static double ref = 0.0;        // error counted as "no skip"
+    static double motorSteps = 0.0;
+    static bool waiting = false, over = false;
+    const uint32_t now = millis();
+    if (!g_enabled || g_encNoMagnet || motorSteps != g_gear.motorSteps) {
+        motorSteps = g_gear.motorSteps;
+        g_skipArmed = waiting = over = false;
+        return;
+    }
+    const double err = measuredMotorDeg() - commandedMotorDeg();
+    if (!g_skipArmed) {
+        if (!waiting) {
+            waiting = true;
+            since = now;
+        } else if (now - since >= 300) {
+            ref = err;
+            g_skipArmed = true;
+            waiting = over = false;
+        }
+        return;
+    }
+    const double cycle = 4.0 * 360.0 / motorSteps;
+    if (fabs(err - ref) < max(0.75 * cycle, 5.4)) {
+        over = false;
+        return;
+    }
+    if (!over) {
+        over = true;
+        since = now;
+    } else if (now - since >= 300) {
+        const double n = round((err - ref) / cycle);
+        ref += n * cycle;
+        over = false;
+        if (g_skips == 0) {
+            Console.printf("MOTOR SKIPPING: shaft is %.1f deg from where it should be\r\n", err);
+        }
+        g_skips += static_cast<uint32_t>(fabs(n));
+        calCancel("the motor skipped steps");
+    }
 }
 
 // ---------------------------------------------------------------------------------------
+// Write the run and hold current. IFCNT counts the writes the driver accepted, and
+// rms_current() makes three (vsense, irun, ihold), so a lost write is caught.
+bool writeCurrent(uint16_t ma)
+{
+    const uint8_t before = driver.IFCNT();
+    driver.rms_current(ma, HOLD_FRACTION);
+    if (static_cast<uint8_t>(driver.IFCNT() - before) != 3) {
+        return false;
+    }
+    g_actualCurrentMa = driver.rms_current();
+    return true;
+}
+
 bool configureDriver()
 {
     driver.begin();
@@ -375,7 +468,10 @@ bool configureDriver()
     driver.dedge(true);  // step on both STEP edges
     driver.toff(4);
     driver.blank_time(24);
-    driver.rms_current(RUN_CURRENT_MA, HOLD_FRACTION);
+    if (!writeCurrent(g_runCurrentMa)) {
+        Console.println("TMC2209 did not accept the motor current. Driver left disabled.");
+        return false;
+    }
     driver.en_spreadCycle(false);  // stealthChop
     driver.pwm_autoscale(true);
     driver.pwm_autograd(true);
@@ -397,7 +493,7 @@ void printRate()
     Console.printf("steps per RA rev %.0f / sidereal day %.2f s = %.6f Hz (period %.3f us)\r\n",
                    g_stepsPerRaRev, SIDEREAL_DAY_S, g_siderealHz, 1e6 / g_siderealHz);
     Console.printf("following the %s (x%.6f), trim %+.2f ppm, direction %+d, phase increment %lu (tick %lu Hz)\r\n",
-                   g_moon ? "Moon" : "stars", targetFactor(), g_trimPpm, g_trackSign,
+                   targetName(), targetFactor(), g_trimPpm, g_trackSign,
                    static_cast<unsigned long>(g_phaseInc), static_cast<unsigned long>(TICK_HZ));
 }
 
@@ -424,11 +520,14 @@ void printHelp()
         "  on | off                enable / disable the driver (off stops everything)\r\n"
         "  slew <N>                slew at N x sidereal (negative = other way), 0 to end\r\n"
         "  mode stars | moon       what to follow (saved)\r\n"
+        "  planet <name> <rate>    follow a planet at this x sidereal (the app works it out)\r\n"
         "  speed <0-3>             nudge speed: gentle, slow, fast, zoom\r\n"
         "  dir [normal|reversed]   tracking direction; no argument flips it (saved)\r\n"
         "  trim <ppm>              rate trim (saved)\r\n"
         "  cal start|finish|apply|cancel   drift calibration (see docs)\r\n"
         "  set teeth|starts|belt|motor <value>   gearing (saved); defaults = restore\r\n"
+        "  current [mA]            motor run current, 300-1200 mA RMS (saved)\r\n"
+        "  skips [clear]           motor skips seen by the encoder\r\n"
         "  rate | status           working for the step rate / current state\r\n"
         "  zero                    zero the missed-step check\r\n"
         "  watch                   status every 5 s\r\n"
@@ -450,7 +549,7 @@ bool doCommand(String line, String &msg)
         const bool on = cmd == "track" || (cmd == "toggle" && !g_tracking);
         setTracking(on);
         if (on && !g_tracking) {
-            msg = "The motor can't start: ask Ben";
+            msg = "The motor can't start: ask Benjam";
             return false;
         }
         msg = g_tracking ? "Tracking" : "Paused";
@@ -464,6 +563,22 @@ bool doCommand(String line, String &msg)
         }
         setMoon(arg == "moon");
         msg = g_moon ? "Following the Moon" : "Following the stars";
+    } else if (cmd == "planet") {
+        const int sp2 = arg.indexOf(' ');
+        const String name = sp2 < 0 ? arg : arg.substring(0, sp2);
+        const double factor = sp2 < 0 ? 0.0 : arg.substring(sp2 + 1).toDouble();
+        const char *planet = nullptr;
+        for (const char *p : PLANETS) {
+            if (name == p) planet = p;
+        }
+        if (!planet || !(factor >= PLANET_FACTOR_MIN && factor <= PLANET_FACTOR_MAX)) {
+            msg = "planet <name> <rate, 0.99 to 1.01 x sidereal>";
+            return false;
+        }
+        setPlanet(planet, factor);
+        String nice = planet;
+        nice.setCharAt(0, toupper(nice[0]));
+        msg = "Following " + nice;
     } else if (cmd == "speed") {
         const int i = arg.toInt();
         if (arg.isEmpty() || i < 0 || i >= NUM_SPEEDS) {
@@ -483,7 +598,7 @@ bool doCommand(String line, String &msg)
         }
         if (!g_enabled) setEnabled(true);
         if (!g_enabled) {
-            msg = "The motor can't start: ask Ben";
+            msg = "The motor can't start: ask Benjam";
             return false;
         }
         g_slewTarget = nudgeRate(d > 0 ? 1 : -1);
@@ -510,10 +625,41 @@ bool doCommand(String line, String &msg)
         }
         setTrim(ppm);
         msg = "Trim " + String(g_trimPpm, 1) + " ppm saved";
+    } else if (cmd == "skips") {
+        if (arg == "clear") {
+            g_skips = 0;
+        } else if (!arg.isEmpty()) {
+            msg = "skips or skips clear";
+            return false;
+        }
+        msg = g_encNoMagnet ? String("Can't check for skips: the encoder can't see its magnet")
+                            : "Motor skips: " + String(g_skips);
+    } else if (cmd == "current") {
+        if (!arg.isEmpty()) {
+            const long ma = arg.toInt();
+            if (ma < MIN_CURRENT_MA || ma > MAX_CURRENT_MA) {
+                msg = "Motor current must be " + String(MIN_CURRENT_MA) + " to " + String(MAX_CURRENT_MA) + " mA";
+                return false;
+            }
+            if (!g_driverOk) {
+                msg = "The motor driver isn't answering";
+                return false;
+            }
+            if (!writeCurrent(ma)) {
+                // Don't run on a half-written setting: put the old one back, or switch off
+                if (!writeCurrent(g_runCurrentMa)) setEnabled(false);
+                msg = "The motor driver didn't accept that: try again";
+                return false;
+            }
+            g_runCurrentMa = ma;
+            g_prefs.putUShort("run_ma", g_runCurrentMa);
+            g_skips = 0;  // so the count shows whether the new setting helped
+        }
+        msg = "Motor current " + String(g_runCurrentMa) + " mA (actual " + String(g_actualCurrentMa) + ")";
     } else if (cmd == "cal") {
         if (arg == "start") {
-            if (g_moon) {
-                msg = "Calibrate on a star, not the Moon: switch to Stars first";
+            if (g_moon || g_planet[0]) {
+                msg = "Calibrate on a star, not the Moon or a planet: switch to Stars first";
                 return false;
             }
             if (!g_tracking) {
@@ -699,7 +845,7 @@ bool touch()
 }
 
 // Recycling-arrows symbol matching the label on button B (start/pause), 9x8 px.
-// Downscaled from Ben's reference image (9x9 at threshold 110, empty last row dropped):
+// Downscaled from Benjam's reference image (9x9 at threshold 110, empty last row dropped):
 //   ....##...
 //   ..#####..
 //   ..##.##..
@@ -858,8 +1004,8 @@ void drawOled()
     if (g_faultShown || (!g_driverOk && now > 15000)) {
         textRow(0, "Oops!");
         textRow(1, "The motor");
-        textRow(2, "stopped. Ask");
-        textRow(3, "Ben for help");
+        textRow(2, "stopped.");
+        textRow(3, "Ask Benjam");
         gui::drawHeart(oled, 55, 3, 2);
     } else if (g_page >= 0) {
         drawPage(g_page);
@@ -994,27 +1140,29 @@ String jsonEscape(const String &s)
 
 String statusJson()
 {
-    char buf[1400];
+    char buf[1600];
     const bool fault = g_faultShown || !g_driverOk;
     const double calT = g_cal.active ? calElapsedS() : g_cal.elapsedS;
     snprintf(buf, sizeof buf,
-             "{\"tracking\":%s,\"enabled\":%s,\"moon\":%s,\"dir\":%d,\"speed\":%u,\"nudge\":%.2f,"
-             "\"tracked_s\":%lu,\"fault\":%s,\"driver_ok\":%s,"
+             "{\"tracking\":%s,\"enabled\":%s,\"moon\":%s,\"planet\":\"%s\",\"planet_factor\":%.7f,\"dir\":%d,\"speed\":%u,\"nudge\":%.2f,"
+             "\"tracked_s\":%lu,\"fault\":%s,\"driver_ok\":%s,\"skips\":%lu,\"enc_ok\":%s,"
              "\"cal\":{\"active\":%s,\"elapsed_s\":%.0f,\"nudge_arcsec\":%.1f,\"has_result\":%s,"
              "\"ppm\":%.2f,\"pm10\":%.1f,\"note\":\"%s\"},"
              "\"cfg\":{\"teeth\":%.0f,\"starts\":%.0f,\"belt\":%.4g,\"motor\":%.0f,\"microsteps\":%u,"
-             "\"trim\":%.2f,\"current_ma\":%u,\"trim_limit\":%.0f},"
+             "\"trim\":%.2f,\"current_ma\":%u,\"actual_ma\":%u,\"min_ma\":%u,\"max_ma\":%u,\"hot\":%s,\"trim_limit\":%.0f},"
              "\"rate\":{\"steps_per_rev\":%.0f,\"sidereal_hz\":%.6f,\"lunar_factor\":%.6f,"
              "\"arcsec_per_step\":%.5f,\"max_x\":%.1f},"
              "\"net\":{\"hotspot\":%s,\"ip\":\"%s\",\"host\":\"%s\"},\"ra_err\":%.1f,\"uptime_s\":%lu,"
              "\"build\":\"%s %s\"}",
              g_tracking ? "true" : "false", g_enabled ? "true" : "false", g_moon ? "true" : "false",
-             g_trackSign, g_slewIndex, g_slewNow, static_cast<unsigned long>(trackedSeconds()),
+             g_planet, g_planetFactor, g_trackSign, g_slewIndex, g_slewNow, static_cast<unsigned long>(trackedSeconds()),
              fault ? "true" : "false", g_driverOk ? "true" : "false",
+             static_cast<unsigned long>(g_skips), g_encNoMagnet ? "false" : "true",
              g_cal.active ? "true" : "false", calT, g_cal.active ? calNudgeArcsec() : 0.0,
              g_cal.hasResult ? "true" : "false", g_cal.ppm, g_cal.plusMinus, jsonEscape(g_cal.note).c_str(),
              g_gear.teeth, g_gear.starts, g_gear.belt, g_gear.motorSteps, MICROSTEPS, g_trimPpm,
-             RUN_CURRENT_MA, TRIM_LIMIT_PPM, g_stepsPerRaRev, g_siderealHz, LUNAR_FACTOR,
+             g_runCurrentMa, g_actualCurrentMa, MIN_CURRENT_MA, MAX_CURRENT_MA, g_driverHot ? "true" : "false",
+             TRIM_LIMIT_PPM, g_stepsPerRaRev, g_siderealHz, LUNAR_FACTOR,
              arcsecPerMicrostep(), maxMultiplier(), OtaSupport::hotspotActive() ? "true" : "false",
              OtaSupport::ipAddress().c_str(), OTA_HOSTNAME, raErrorArcsec(),
              static_cast<unsigned long>(millis() / 1000),
@@ -1105,6 +1253,7 @@ void uiTask(void *)
         {
             StateLock lock(1000);
             updateEncoder();
+            checkSkips();
             btnLeft.tick();
             btnEnter.tick();
             btnRight.tick();
@@ -1156,6 +1305,7 @@ void uiTask(void *)
             }
             if (g_driverOk && now - lastFault >= 1000) {
                 lastFault = now;
+                g_driverHot = driver.otpw();
                 const bool fault = driverFault();
                 if (fault && !faultReported) {
                     setEnabled(false);
@@ -1195,10 +1345,9 @@ void setup()
 
     TmcSerial.begin(115200, SERIAL_8N1, TMC_RX, TMC_TX);
     delay(50);
-    g_driverOk = configureDriver();
-
     g_prefs.begin("tracker", false);
-    loadSettings();
+    loadSettings();  // before the driver, which needs the saved motor current
+    g_driverOk = configureDriver();
 
     pinMode(MT_CS, OUTPUT);
     digitalWrite(MT_CS, HIGH);
