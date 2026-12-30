@@ -3,11 +3,13 @@
 RA tracking drive firmware for a LilyGO T-Motor board (ESP32 + TMC2209 + MT6816) driving a
 NEMA17. This is a PlatformIO project with one environment per sketch in `src/<name>/`.
 
-**Status (2026-12-30):** built and working on the EQ2 mount, through printed 4:1 gears.
+**Status (2026-12-30):** built, and the motor turns the EQ2 mount through printed 4:1 gears. **The tracking rate is far off:
+start with [docs/tracking-rate-problem.md](docs/tracking-rate-problem.md).**
 
 | Where | What |
 |---|---|
 | [docs/phase3-tracking.md](docs/phase3-tracking.md) | The tracker: controls, phone app, console commands, rate working |
+| [docs/tracking-rate-problem.md](docs/tracking-rate-problem.md) | **Open problem:** settings snapshot, leads and a two-minute test |
 | [docs/phase1-diagnosis.md](docs/phase1-diagnosis.md), [docs/phase2-bringup.md](docs/phase2-bringup.md) | Earlier bring-up notes |
 | [hardware/gears](hardware/gears/README.md) | The gears and motor bracket now on the mount: files, printing and fitting |
 | `hardware/case` | Case for the board, including the version with softer buttons |
@@ -17,11 +19,11 @@ NEMA17. This is a PlatformIO project with one environment per sketch in `src/<na
 These are saved on the board, not in this repo, so uploading from another PC keeps them. **Restore defaults** in the app
 puts the gearing back to direct drive (Belt ratio 1). After that, or on a new board, set them again in the app's Settings tab:
 
-| Setting | Value |
+| Setting | Should be |
 |---|---|
 | Worm wheel teeth / worm starts / motor steps | 144 / 1 / 200 |
-| Belt ratio | **4** (48-tooth gear ÷ 12-tooth gear) |
-| Direction | Reversed |
+| Belt ratio | **4** (48-tooth gear ÷ 12-tooth gear). It was 5 on 2026-12-30 |
+| Direction | **Not known yet.** It was Reversed on 2026-12-30, which may be wrong |
 | Motor current | 1200 mA when last checked; 700 mA is worth trying |
 | High torque | Off (Quiet) |
 

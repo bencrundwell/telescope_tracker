@@ -2,9 +2,9 @@
 
 Gemma's Telescope Tracker. To upload and connect: `pio run -e tracker -t upload`, then `pio device monitor -e tracker`.
 
-**Status (2026-12-30):** built and working on the mount with the printed 4:1 gears in
-[hardware/gears](../hardware/gears/README.md). Tracking accuracy hasn't been measured on the sky yet. The
-working is set out below so you can check it.
+**Status (2026-12-30):** the motor turns the mount through the printed 4:1 gears in
+[hardware/gears](../hardware/gears/README.md), but the tracking rate is far off. See
+[tracking-rate-problem.md](tracking-rate-problem.md). The working is set out below so you can check it.
 
 ## Inputs and assumptions
 

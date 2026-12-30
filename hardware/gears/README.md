@@ -1,7 +1,8 @@
 # Printed 4:1 gears for the RA drive
 
 A 12-tooth pinion on the motor drives a 48-tooth gear on the RA worm shaft. They replace the
-flexible coupler and its sleeve. Made by `make_gears.py`. **Built and working on the mount (reported 2026-12-30).**
+flexible coupler and its sleeve. Made by `make_gears.py`. **Built, and turning the mount (reported
+2026-12-30).** The tracking rate is still wrong: see [tracking-rate-problem.md](../../docs/tracking-rate-problem.md).
 
 - **First set (2026-12-24):** it drove, but the gears only overlapped for about half their width.
 - **Current set:** the bracket is 5 mm shorter (52 mm) with sunk motor screw heads, and the big gear's hub is 4 mm longer.
@@ -72,8 +73,8 @@ The bracket has one mounting bolt, so it is held in two other ways:
    the boss goes into its hole, and tighten the mounting bolt. The driver goes through the plate and up the post.
    Turn it by hand: if a bent worm makes the boss bind, open the hole up slightly.
 5. Keep the motor's encoder magnet in place, or the app can't detect skips.
-6. In the app: **Settings > Gearing > Belt ratio = 4**, then Save. Gears reverse the drive, so also
-   flip **Settings > Direction**.
+6. In the app: **Settings > Gearing > Belt ratio = 4**, then Save. Gears reverse the drive, so
+   **Settings > Direction** needs the opposite of what worked with direct drive. Check it with the test in the link above.
 7. **Motor current:** it was set to 1200 mA when last checked (2026-12-30). The estimates below say 700 mA should be enough,
    and the motor and its gear would run cooler, so try turning it down.
 
