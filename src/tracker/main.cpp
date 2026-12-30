@@ -61,6 +61,7 @@ constexpr uint16_t DEFAULT_CURRENT_MA = 700;
 constexpr uint16_t MIN_CURRENT_MA = 300;
 constexpr uint16_t MAX_CURRENT_MA = 1200;
 constexpr float HOLD_FRACTION = 0.5f;
+constexpr uint32_t RELEASE_AFTER_MS = 1000;  // after a nudge while paused, switch the motor off
 
 // Stepping engine
 constexpr uint32_t TICK_HZ = 40000;      // ISR rate; also the maximum step rate (dedge)
@@ -159,9 +160,11 @@ uint8_t g_slewIndex = 1;    // index into SLEW_STEPS
 bool g_driverOk = false;
 uint16_t g_runCurrentMa = DEFAULT_CURRENT_MA;  // requested run current (saved)
 uint16_t g_actualCurrentMa = 0;                // what the driver's coarse steps give
+bool g_highTorque = false;                     // spreadCycle instead of stealthChop (saved)
 uint32_t g_skips = 0;                          // skips seen since tracking started or cleared
 bool g_driverHot = false;                      // driver chip overtemperature warning
 bool g_enabled = false;
+bool g_holdOn = false;      // console "on": keep the motor holding while paused
 uint32_t g_trackStartMs = 0;
 uint32_t g_trackedMs = 0;   // accumulated tracking time
 bool g_faultShown = false;  // set on a driver fault until the next button press
@@ -241,6 +244,7 @@ void setEnabled(bool on)
     digitalWrite(EN_PIN, on ? LOW : HIGH);
     g_running = on;
     if (!on) {
+        g_holdOn = false;
         calCancel("the motor was switched off");
         if (g_tracking) {
             g_trackedMs += millis() - g_trackStartMs;
@@ -274,7 +278,30 @@ void setTracking(bool on)
         g_trackedMs += millis() - g_trackStartMs;
     }
     applyRate();
+    g_holdOn = false;
+    // Paused means the motor is off, so the telescope can be moved by hand. If it is still
+    // nudging, releaseWhenIdle() switches it off afterwards.
+    if (!on && g_slewNow == 0.0f && g_slewTarget == 0.0f) {
+        setEnabled(false);
+    }
     Console.println(on ? "tracking ON" : "tracking OFF");
+}
+
+// Switch the motor off once a nudge made while paused has finished. The short wait stops it
+// letting go between one nudge and the next. Call regularly.
+void releaseWhenIdle()
+{
+    static uint32_t idleSince = 0;
+    static bool idle = false;
+    if (!g_enabled || g_tracking || g_holdOn || g_slewNow != 0.0f || g_slewTarget != 0.0f) {
+        idle = false;
+    } else if (!idle) {
+        idle = true;
+        idleSince = millis();
+    } else if (millis() - idleSince >= RELEASE_AFTER_MS) {
+        idle = false;
+        setEnabled(false);
+    }
 }
 
 void setTrackSign(int sign)
@@ -334,6 +361,7 @@ void loadSettings()
     g_gear.motorSteps = g_prefs.getDouble("motor", def.motorSteps);
     const uint16_t ma = g_prefs.getUShort("run_ma", DEFAULT_CURRENT_MA);
     g_runCurrentMa = ma >= MIN_CURRENT_MA && ma <= MAX_CURRENT_MA ? ma : DEFAULT_CURRENT_MA;
+    g_highTorque = g_prefs.getBool("torque", false);
     recomputeGearing();
     applyRate();
 }
@@ -412,7 +440,10 @@ void checkSkips()
             waiting = true;
             since = now;
         } else if (now - since >= 300) {
-            ref = err;
+            // The telescope may have been moved by hand while the motor was off: start from here
+            g_stepZero = g_microstepCount;
+            g_encZeroDeg = encoderDeg();
+            ref = 0.0;
             g_skipArmed = true;
             waiting = over = false;
         }
@@ -452,6 +483,16 @@ bool writeCurrent(uint16_t ma)
     return true;
 }
 
+// High torque = spreadCycle, which regulates the coil current cycle by cycle. The quiet mode,
+// stealthChop, relies on automatic tuning meant to be done at faster speeds than this ever
+// runs. Only switch with the motor still. The write is counted and read back.
+bool writeTorqueMode(bool high)
+{
+    const uint8_t before = driver.IFCNT();
+    driver.en_spreadCycle(high);
+    return static_cast<uint8_t>(driver.IFCNT() - before) == 1 && driver.en_spreadCycle() == high;
+}
+
 bool configureDriver()
 {
     driver.begin();
@@ -472,7 +513,10 @@ bool configureDriver()
         Console.println("TMC2209 did not accept the motor current. Driver left disabled.");
         return false;
     }
-    driver.en_spreadCycle(false);  // stealthChop
+    if (!writeTorqueMode(g_highTorque)) {
+        Console.println("TMC2209 did not accept the torque mode. Driver left disabled.");
+        return false;
+    }
     driver.pwm_autoscale(true);
     driver.pwm_autograd(true);
     driver.TPOWERDOWN(20);
@@ -517,7 +561,7 @@ void printHelp()
     Console.println(
         "commands:\r\n"
         "  track | stop | toggle   start / pause tracking (track enables the driver)\r\n"
-        "  on | off                enable / disable the driver (off stops everything)\r\n"
+        "  on | off                hold the motor on while paused / switch it off\r\n"
         "  slew <N>                slew at N x sidereal (negative = other way), 0 to end\r\n"
         "  mode stars | moon       what to follow (saved)\r\n"
         "  planet <name> <rate>    follow a planet at this x sidereal (the app works it out)\r\n"
@@ -527,6 +571,7 @@ void printHelp()
         "  cal start|finish|apply|cancel   drift calibration (see docs)\r\n"
         "  set teeth|starts|belt|motor <value>   gearing (saved); defaults = restore\r\n"
         "  current [mA]            motor run current, 300-1200 mA RMS (saved)\r\n"
+        "  torque [normal|high]    quiet or high-torque motor mode; pause first (saved)\r\n"
         "  skips [clear]           motor skips seen by the encoder\r\n"
         "  rate | status           working for the step rate / current state\r\n"
         "  zero                    zero the missed-step check\r\n"
@@ -656,6 +701,32 @@ bool doCommand(String line, String &msg)
             g_skips = 0;  // so the count shows whether the new setting helped
         }
         msg = "Motor current " + String(g_runCurrentMa) + " mA (actual " + String(g_actualCurrentMa) + ")";
+    } else if (cmd == "torque") {
+        if (!arg.isEmpty()) {
+            if (arg != "normal" && arg != "high") {
+                msg = "torque normal or torque high";
+                return false;
+            }
+            if (!g_driverOk) {
+                msg = "The motor driver isn't answering";
+                return false;
+            }
+            if (g_tracking || g_slewNow != 0.0f || g_slewTarget != 0.0f) {
+                msg = "Pause first, then change the motor mode";
+                return false;
+            }
+            const bool high = arg == "high";
+            if (!writeTorqueMode(high)) {
+                // Don't run in an unknown mode: put the old one back, or switch off
+                if (!writeTorqueMode(g_highTorque)) setEnabled(false);
+                msg = "The motor driver didn't accept that: try again";
+                return false;
+            }
+            g_highTorque = high;
+            g_prefs.putBool("torque", g_highTorque);
+            g_skips = 0;  // so the count shows whether the new mode helped
+        }
+        msg = g_highTorque ? "High torque on" : "High torque off: quiet mode";
     } else if (cmd == "cal") {
         if (arg == "start") {
             if (g_moon || g_planet[0]) {
@@ -773,6 +844,7 @@ void handleCommand(String line)
         printHelp();
     } else if (cmd == "on") {
         setEnabled(true);
+        g_holdOn = g_enabled;
         Console.println(g_enabled ? "driver enabled" : "not enabled");
     } else if (cmd == "slew") {
         if (!g_enabled) {
@@ -1149,7 +1221,7 @@ String statusJson()
              "\"cal\":{\"active\":%s,\"elapsed_s\":%.0f,\"nudge_arcsec\":%.1f,\"has_result\":%s,"
              "\"ppm\":%.2f,\"pm10\":%.1f,\"note\":\"%s\"},"
              "\"cfg\":{\"teeth\":%.0f,\"starts\":%.0f,\"belt\":%.4g,\"motor\":%.0f,\"microsteps\":%u,"
-             "\"trim\":%.2f,\"current_ma\":%u,\"actual_ma\":%u,\"min_ma\":%u,\"max_ma\":%u,\"hot\":%s,\"trim_limit\":%.0f},"
+             "\"trim\":%.2f,\"current_ma\":%u,\"actual_ma\":%u,\"min_ma\":%u,\"max_ma\":%u,\"high_torque\":%s,\"hot\":%s,\"trim_limit\":%.0f},"
              "\"rate\":{\"steps_per_rev\":%.0f,\"sidereal_hz\":%.6f,\"lunar_factor\":%.6f,"
              "\"arcsec_per_step\":%.5f,\"max_x\":%.1f},"
              "\"net\":{\"hotspot\":%s,\"ip\":\"%s\",\"host\":\"%s\"},\"ra_err\":%.1f,\"uptime_s\":%lu,"
@@ -1161,7 +1233,8 @@ String statusJson()
              g_cal.active ? "true" : "false", calT, g_cal.active ? calNudgeArcsec() : 0.0,
              g_cal.hasResult ? "true" : "false", g_cal.ppm, g_cal.plusMinus, jsonEscape(g_cal.note).c_str(),
              g_gear.teeth, g_gear.starts, g_gear.belt, g_gear.motorSteps, MICROSTEPS, g_trimPpm,
-             g_runCurrentMa, g_actualCurrentMa, MIN_CURRENT_MA, MAX_CURRENT_MA, g_driverHot ? "true" : "false",
+             g_runCurrentMa, g_actualCurrentMa, MIN_CURRENT_MA, MAX_CURRENT_MA,
+             g_highTorque ? "true" : "false", g_driverHot ? "true" : "false",
              TRIM_LIMIT_PPM, g_stepsPerRaRev, g_siderealHz, LUNAR_FACTOR,
              arcsecPerMicrostep(), maxMultiplier(), OtaSupport::hotspotActive() ? "true" : "false",
              OtaSupport::ipAddress().c_str(), OTA_HOSTNAME, raErrorArcsec(),
@@ -1283,6 +1356,7 @@ void uiTask(void *)
                                                      : max(g_slewNow - step, g_slewTarget);
                 applyRate();
             }
+            releaseWhenIdle();
 
             if (now - lastOled >= 100) {
                 if (g_page >= 0 && now > g_pageUntil) {

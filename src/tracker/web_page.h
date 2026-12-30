@@ -201,12 +201,14 @@ footer b{color:var(--pink)}
       <div class="kv" id="cur-info"></div>
       <p id="cur-hot" style="color:var(--bad)"></p>
       <div class="btns"><button class="btn" data-c="-100">&minus;100</button><button class="btn" data-c="-50">&minus;50</button><button class="btn" data-c="50">+50</button><button class="btn" data-c="100">+100</button></div>
+      <p style="margin-top:16px">High torque can help if the motor skips, but it’s noisier. Pause before you switch.</p>
+      <div class="seg" id="torque"><button data-q="normal">Quiet</button><button data-q="high">High torque</button></div>
     </div>
 
     <div class="card">
       <h3>Gearing</h3>
       <p>Only change these if the mount or motor changes.</p>
-      <div class="row"><label>Worm wheel teeth<small>EQ2: 100 (not yet checked)</small></label><input id="g-teeth" type="number" inputmode="numeric"></div>
+      <div class="row"><label>Worm wheel teeth<small>this mount: 144</small></label><input id="g-teeth" type="number" inputmode="numeric"></div>
       <div class="row"><label>Worm starts<small>usually 1</small></label><input id="g-starts" type="number" inputmode="numeric"></div>
       <div class="row"><label>Belt ratio<small>1 = direct, 3 = 20T&rarr;60T belt</small></label><input id="g-belt" type="number" inputmode="decimal" step="0.01"></div>
       <div class="row"><label>Motor steps per turn</label><select id="g-motor"><option>200</option><option>400</option></select></div>
@@ -297,7 +299,7 @@ function render(){
  let t,sub;
  if(nud){t=s.nudge<0?'\u00ab Nudging':'Nudging \u00bb';sub=SPEEDS[s.speed][0]+' speed'}
  else if(s.tracking){t='Following '+who;sub=(s.cal.active?'Calibrating \u00b7 ':'')+'for '+fmt(s.tracked_s)+' at '+(SIDEREAL_DPH*(pl?s.planet_factor:moon?s.rate.lunar_factor:1)).toFixed(3)+'\u00b0 per hour'}
- else{t='Paused';sub='Ready when you are!'}
+ else{t='Paused';sub=s.enabled?'Ready when you are!':'Motor off: you can move the telescope by hand'}
  $('#title').textContent=t;$('#sub').textContent=sub;
  b.textContent=s.fault?'Oops! The motor stopped. Ask Benjam for help.':s.skips?'The motor is skipping, so the view will drift. Check nothing is stuck or unbalanced, or raise the motor current in Settings. Tap to clear.':'';b.classList.toggle('show',s.fault||s.skips>0);
  $$('#target button').forEach(x=>x.classList.toggle('on',x.dataset.m===(plan?'planets':moon?'moon':'stars')));
@@ -315,6 +317,7 @@ function renderSettings(){if(!st)return;const s=st,c=s.cal;
  for(const k of ['teeth','starts','belt','motor']){const el=$('#g-'+k);if(document.activeElement!==el&&!el.dataset.dirty)el.value=s.cfg[k]}
  $('#cur').textContent=s.cfg.current_ma+' mA';
  $('#cur-info').innerHTML=`<span>Actual (driver steps)</span><b>${s.cfg.actual_ma} mA</b><span>Allowed</span><b>${s.cfg.min_ma}\u2013${s.cfg.max_ma} mA</b><span>Motor skips</span><b>${s.enc_ok?s.skips:'can\u2019t check: no magnet'}</b>`;
+ $$('#torque button').forEach(x=>{x.classList.toggle('on',(x.dataset.q==='high')===!!s.cfg.high_torque);x.disabled=s.tracking||s.nudge!==0});
  $('#cur-hot').textContent=s.cfg.hot?'The motor driver is too hot: turn the current down.':'';
  $$('[data-c]').forEach(b=>{const v=s.cfg.current_ma+ +b.dataset.c;b.disabled=v<s.cfg.min_ma||v>s.cfg.max_ma});
  preview();
@@ -368,13 +371,14 @@ $$('[data-t]').forEach(b=>b.onclick=()=>st&&cmd('trim '+(st.cfg.trim+ +b.dataset
 $('#trim-set').onclick=()=>{const v=$('#trim-in').value;if(v!=='')cmd('trim '+v)};$('#trim-zero').onclick=()=>cmd('trim 0');
 $$('[data-c]').forEach(b=>b.onclick=()=>{if(!st)return;const v=st.cfg.current_ma+ +b.dataset.c;
  if(+b.dataset.c>0&&v>800&&!confirm(`Set ${v} mA? The motor\u2019s rating isn\u2019t known, so check how hot it gets.`))return;cmd('current '+v)});
+$$('#torque button').forEach(b=>b.onclick=()=>cmd('torque '+b.dataset.q));
 $$('#dir button').forEach(b=>b.onclick=()=>cmd('dir '+b.dataset.d));
 ['teeth','starts','belt','motor'].forEach(k=>{const el=$('#g-'+k);el.addEventListener('input',()=>{el.dataset.dirty=1;preview()});el.addEventListener('change',()=>{el.dataset.dirty=1;preview()})});
 $('#g-save').onclick=async()=>{if(!st)return;let changed=0,good=true;
  for(const k of ['teeth','starts','belt','motor']){const el=$('#g-'+k),v=parseFloat(el.value);
   if(v!==st.cfg[k]){changed++;good=await cmd('set '+k+' '+el.value)&&good}delete el.dataset.dirty}
  if(!changed)toast('Nothing changed');poll()};
-$('#g-defaults').onclick=()=>{if(confirm('Restore the default gearing (100 teeth, 1 start, direct drive, 200 steps) and set the trim to 0?')){
+$('#g-defaults').onclick=()=>{if(confirm('Restore the default gearing (144 teeth, 1 start, direct drive, 200 steps) and set the trim to 0?')){
  ['teeth','starts','belt','motor'].forEach(k=>delete $('#g-'+k).dataset.dirty);cmd('defaults')}};
 
 function nextTip(){$('#tip').textContent='Tip: '+TIPS[tipI++%TIPS.length]}

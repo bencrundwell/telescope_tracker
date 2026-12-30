@@ -2,9 +2,9 @@
 
 Gemma's Telescope Tracker. To upload and connect: `pio run -e tracker -t upload`, then `pio device monitor -e tracker`.
 
-**Nothing here is verified on the mount.** The gearing figures came from you, and the 100-tooth
-figure is a forum value, not a Sky-Watcher specification. The working is set out below so you
-can check it.
+**Status (2026-12-30):** built and working on the mount with the printed 4:1 gears in
+[hardware/gears](../hardware/gears/README.md). Tracking accuracy hasn't been measured on the sky yet. The
+working is set out below so you can check it.
 
 ## Inputs and assumptions
 
@@ -12,10 +12,10 @@ can check it.
 | --- | --- | --- |
 | RA worm wheel | 144 teeth | Measured: 10 worm turns moved the RA setting circle 1 h 40 m (24 h ÷ 10 min per turn). |
 | Worm starts | 1 | Typical. **Check the worm has a single thread.** |
-| Belt / pulley reduction | 1 (direct drive, flexible coupler) | Your plan. A 20T→60T GT2 belt would be 3. |
+| Gears between motor and worm | 4 (printed, 12 teeth to 48) | From the gear design. The app calls this **Belt ratio**. The firmware's default is still 1 (direct drive), so set it to 4. |
 | Motor full steps per revolution | 200 | Confirmed by the Phase 2 encoder check |
 | Microsteps | 256 | Set by the firmware over UART |
-| Run current | 700 mA RMS requested by default (673 mA expected) | Raised from 600 mA after skipped steps on the mount. Adjustable in the app. Motor rating unknown. |
+| Run current | 700 mA RMS requested by default (673 mA expected) | Raised from 600 mA after skipped steps on the mount. Adjustable in the app, and set to 1200 mA on the tracker when last checked (2026-12-30). Motor rating unknown. |
 | Sidereal day | 86 164.09 s | Your figure |
 
 The microstepping in your notes (16 with an A4988, 32 with a DRV8825, set by jumpers) doesn't
@@ -24,13 +24,13 @@ SW1 only sets the UART address.
 
 ## Working
 
-1. **Steps per RA revolution** = 200 × 256 × (100 / 1) × 1 = **5 120 000**.
-2. **Step rate** = 5 120 000 / 86 164.09 s = **59.4215 Hz**, one microstep every 16 828.9 µs.
-3. **Resolution:** one microstep = 1 296 000″ / 5 120 000 = **0.253″** on the RA axis. As a
-   check, 15.041″/s ÷ 0.253″ = 59.4 Hz, which agrees.
-4. **Motor speed:** 100 turns per sidereal day = 0.0696 rpm, so one worm turn every 861.6 s
-   (about 14.4 min). Periodic error from the worm repeats on this period.
-5. **With the 3:1 belt:** 15 360 000 steps/rev = 178.26 Hz, 0.084″ per microstep.
+1. **Steps per RA revolution** = 200 × 256 × (144 / 1) × 4 = **29 491 200**.
+2. **Step rate** = 29 491 200 / 86 164.09 s = **342.268 Hz**, one microstep every 2 921.7 µs.
+3. **Resolution:** one microstep = 1 296 000″ / 29 491 200 = **0.0439″** on the RA axis. As a
+   check, 15.041″/s ÷ 0.0439″ = 342 Hz, which agrees.
+4. **Motor speed:** 144 worm turns and 576 motor turns per sidereal day, so the motor runs at 0.401 rpm and
+   the worm turns once every 598.4 s (about 10 min). Periodic error from the worm repeats on this period.
+5. **Direct drive, for comparison:** 7 372 800 steps/rev = 85.567 Hz, 0.176″ per microstep.
 6. **Rate error to arc:** an error of 1 ppm in rate is 1 296 000″ × (86 400 / 86 164.09) × 10⁻⁶
    = **1.3″ per day**.
 
@@ -40,8 +40,8 @@ and prints it with the `rate` command.
 ## Why timer-driven stepping and not AccelStepper
 
 **AccelStepper `runSpeed()`** steps when `micros()` shows the interval has passed.
-- **The interval is a whole number of microseconds:** 16 828.92 µs becomes 16 828 µs, so the
-  rate runs **55 ppm fast**. That's about 71″ per day before any other effect.
+- **The interval is a whole number of microseconds:** 2 921.69 µs becomes 2 921 µs, so the
+  rate runs **236 ppm fast**. That's about 306″ per day before any other effect.
 - **Late steps aren't caught up.** Each step is timed from when the previous one actually
   happened, so every late poll (Wi-Fi, console, OLED, flash writes) pushes all later steps
   back. The error builds up over hours rather than averaging out.
@@ -49,10 +49,10 @@ and prints it with the `rate` command.
 
 **Hardware timer with a phase accumulator** (what `tracker` uses):
 - **How it works:** a 40 kHz timer interrupt adds a fixed 32-bit increment each tick, and each
-  overflow is one microstep. The increment is (rate / 40 000) × 2³² = 6 380 335.6, which
-  rounds to 6 380 336.
-- **Rounding error:** **0.1 ppm**, about 0.13″ per day.
-- **Jitter:** one tick, 25 µs, against a step period of 16.8 ms. Late code elsewhere can't
+  overflow is one microstep. The increment is (rate / 40 000) × 2³² = 36 750 733.26, which
+  rounds to 36 750 733.
+- **Rounding error:** **0.007 ppm**, about 0.01″ per day.
+- **Jitter:** one tick, 25 µs, against a step period of 2.9 ms. Late code elsewhere can't
   accumulate into the rate, because the count comes from the timer clock.
 - **Accuracy then rests on the ESP32's 40 MHz crystal.** Modules are typically specified at
   ±10 ppm, which would be up to about ±13″ per day. That's typical, not measured on this board.
@@ -61,22 +61,21 @@ and prints it with the `rate` command.
 - **No stall during flash operations:** the interrupt runs from IRAM, so it keeps going while
   the flash is busy. During a Wi-Fi update the driver is switched off anyway.
 - **Double-edge stepping:** the TMC2209 is set to step on both STEP edges (`dedge`), so one
-  overflow gives one toggle and one step. The maximum is 40 000 steps/s, which is ×673
-  sidereal. Slews are capped at ×128.
+  overflow gives one toggle and one step. The maximum is 40 000 steps/s, which is ×117
+  sidereal with the 4:1 gears. Nudges are held to 80 % of that, so the fastest is about ×93, not ×128.
 
 In practice, an EQ2's periodic error and the polar alignment error will probably be much
 larger than any of these rate errors. That's typical, not measured on this mount.
 
 ## Checking the rate and gearing on the mount
 
-1. **Count the teeth or confirm the ratio:**
-   1. `track`, then `slew 128`.
-   2. Time one full turn of the worm shaft: at ×129 it should take 861.6 / 129 = 6.68 s.
-   3. Then check the RA axis moves 3.6° per worm turn, using the setting circle, over several
-      turns.
-   4. If it moves 3.75°, the wheel has 96 teeth. If it moves 2.77°, it has 130.
+1. **Confirm the ratio:**
+   1. `track` in Stars mode, without nudging, and mark the big gear.
+   2. Time one full turn of it: it should take 598 s, just under 10 minutes. About 479 s means Belt ratio
+      is set to 5 instead of 4.
+   3. Then check the RA axis moves 2.5° (10 min on the setting circle) per worm turn, over several turns.
 2. **Engine check:** `track` for a few minutes. Then `status` should show the step count
-   rising at about 59.42 a second, and an RA error of a few arcseconds at most.
+   rising at about 342.3 a second, and an RA error of a few arcseconds at most.
 3. **On the sky:** track a star at high magnification for 10–20 minutes. Steady drift in RA
    after careful polar alignment points to a rate error. Trim it with `trim <ppm>`: if the
    star drifts *east* by D″ in T seconds, the needed trim is about +(D / 15.041 T) × 10⁶ ppm
@@ -85,6 +84,8 @@ larger than any of these rate errors. That's typical, not measured on this mount
    Direction page (tap `>>` until it appears, then hold B) or type `dir`. It's saved.
 
 ### Bench results (2026-12-20)
+
+These were run with the gearing set to 100 teeth and direct drive, so the expected rate was 59.42 Hz.
 
 **First run: sign bug.** The encoder saw the motor turn at the right speed but the opposite
 way to the step count. The ISR counted forward steps with DIR low, while Phase 2 (AccelStepper)
@@ -109,7 +110,7 @@ downscaled from Benjam's reference image.
 | Input | Action |
 | --- | --- |
 | Power on / reset | Start-up animation: stars, a shooting star, "Gemma's Telescope Tracker", then a heart and "Love Benjam". Any button skips it. |
-| B tap | Start / pause tracking ("Following the stars" or "Paused") |
+| B tap | Start / pause tracking ("Following the stars" or "Paused"). Pausing switches the motor off so the telescope can be moved by hand |
 | `<<` hold / `>>` hold | Nudge the view that way while held, on top of tracking, ramped |
 | `<<` tap | Nudge speed: gentle (×2), slow (×8), fast (×32), zoom (×128 sidereal) |
 | `>>` tap | Pages, in order: **Following** (Stars / Moon), **Phone** (how to open the app), **Direction**, then tips 1–5. Returns after 20 s (30 s on Phone, 10 s on tips). |
@@ -129,6 +130,8 @@ Console commands (for Benjam): `track`, `stop`, `toggle`, `on`, `off`, `slew <N>
 `set teeth|starts|belt|motor <v>`, `defaults`, `rate`, `status`, `zero`, `watch`, `oled`, `help`.
 Everything marked saved survives power-off. The missed-step check (RA arcseconds) is on `status`
 only.
+
+`on` keeps the motor holding while paused, until `off` or the next start or pause. `torque [normal|high]` switches the motor mode.
 
 ## Moon mode
 
@@ -189,13 +192,13 @@ dropped Wi-Fi link or a closed page can't leave the mount slewing. Tested: stopp
   Elapsed time comes from the ESP32's own clock, the same crystal as the step timer, so crystal
   error is calibrated out with everything else. The app shows the accuracy as ±ppm for 10″ of
   centring error: 10 / (15.041 × T) × 10⁶, which is ±370 ppm after 30 minutes and ±185 ppm after
-  an hour. Run it over at least two worm turns (2 × 14.4 min), or the worm's periodic error
+  an hour. Run it over at least two worm turns (2 × 10 min), or the worm's periodic error
   dominates. Pausing, switching to the Moon, flipping direction or changing the gearing cancels
   a calibration. A result beyond ±2000 ppm is refused as a trim: the gearing setting is probably
   wrong, and the app suggests a tooth count when one fits.
 - **Fine-tune speed:** trim in ppm (±1, ±10, or a typed value), limited to ±2000 ppm.
 - **Direction:** Normal / Reversed.
-- **Gearing:** worm teeth (10–1000), worm starts (1–4), belt ratio (0.1–20), motor steps (200 or
+- **Gearing:** worm teeth (10–1000), worm starts (1–4), belt ratio (0.1–20, **4 for the printed gears**), motor steps (200 or
   400), with a live preview of the step rate. Gearing that would need more than 80 % of the
   40 kHz step engine for a ×2 nudge is refused, and the fastest nudge is capped to fit.
 - **Motor current:** 300 to 1200 mA RMS in steps of 50 or 100, saved on the board and applied
@@ -204,14 +207,19 @@ dropped Wi-Fi link or a closed page can't leave the mount slewing. Tested: stopp
   and nothing measures its temperature. Coil heat is about 2 x I^2 x 1.8 ohm: 1.6 W at 673 mA and
   about 5 W at 1200 mA. The app warns if the driver chip (not the motor) gets too hot. This replaces
   the earlier decision to keep the current fixed in the firmware.
+- **High torque:** switches the driver from stealthChop (quiet, the default) to spreadCycle, which
+  regulates the coil current directly but is noisier. Saved on the board, and refused unless the
+  motor is still. Added because the motor skipped once per worm turn at 1200 mA, probably on a
+  bent worm. **Not shown to help:** the 4:1 gears
+  were fitted instead, and it was off when the drive was last checked (2026-12-30).
 - **About:** network, address, step rate, Moon factor, firmware build.
 
 **Skipped-steps warning:** the encoder is compared with the commanded steps, and the app shows a
 banner if the motor loses its place. A skip moves the rotor by 4 full steps (7.2 degrees), so it
 counts one at 5.4 degrees held for 0.3 s. The count is under Motor current. It resets when
-tracking starts, the current changes or the banner is tapped. A skip also cancels a calibration.
-It only sees the motor shaft, so a slipping coupler or RA clutch won't show, and it can't check
-if the encoder loses its magnet. **Not tested against a real skip yet.**
+tracking starts, the current or motor mode changes, or the banner is tapped. A skip also cancels a calibration.
+It only sees the motor shaft, so a slipping gear or RA clutch won't show, and it can't check
+if the encoder loses its magnet. Confirmed on real skips on the mount (2026-12-24).
 
 The page polls `/api/status` (JSON) once a second and sends commands to `/api/cmd` (form field
 `c`), the same commands as the console. Nothing is password-protected: anyone on the same Wi-Fi

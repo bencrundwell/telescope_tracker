@@ -1,8 +1,42 @@
 # Telescope Tracker
 
 RA tracking drive firmware for a LilyGO T-Motor board (ESP32 + TMC2209 + MT6816) driving a
-NEMA17. This is a PlatformIO project with one environment per sketch in `src/<name>/`. See
-`docs/` for bring-up notes.
+NEMA17. This is a PlatformIO project with one environment per sketch in `src/<name>/`.
+
+**Status (2026-12-30):** built and working on the EQ2 mount, through printed 4:1 gears.
+
+| Where | What |
+|---|---|
+| [docs/phase3-tracking.md](docs/phase3-tracking.md) | The tracker: controls, phone app, console commands, rate working |
+| [docs/phase1-diagnosis.md](docs/phase1-diagnosis.md), [docs/phase2-bringup.md](docs/phase2-bringup.md) | Earlier bring-up notes |
+| [hardware/gears](hardware/gears/README.md) | The gears and motor bracket now on the mount: files, printing and fitting |
+| `hardware/case` | Case for the board, including the version with softer buttons |
+
+## Settings on the tracker
+
+These are saved on the board, not in this repo, so uploading from another PC keeps them. **Restore defaults** in the app
+puts the gearing back to direct drive (Belt ratio 1). After that, or on a new board, set them again in the app's Settings tab:
+
+| Setting | Value |
+|---|---|
+| Worm wheel teeth / worm starts / motor steps | 144 / 1 / 200 |
+| Belt ratio | **4** (48-tooth gear ÷ 12-tooth gear) |
+| Direction | Reversed |
+| Motor current | 1200 mA when last checked; 700 mA is worth trying |
+| High torque | Off (Quiet) |
+
+## Moving to another PC
+
+1. Install Git and [PlatformIO](https://platformio.org/install) (the VS Code extension or the command line).
+2. `git clone https://github.com/bencrundwell/telescope_tracker.git`
+3. **Copy `secrets.ini` across yourself,** by USB stick or your own network. It isn't in Git. The OTA password must match the
+   one already on the board, or Wi-Fi uploads will be refused.
+4. Run `pio run -e tracker` to check it builds. The first run downloads the ESP32 tools.
+5. With the PC on the same Wi-Fi as the tracker, and tracking paused, run `pio run -e tracker -t upload`. Allow Python
+   through Windows Firewall on private networks when asked.
+
+You don't need the serial adapter: the board already takes Wi-Fi uploads. To change the gears you also need Python; the
+packages are listed at the top of `hardware/gears/make_gears.py`.
 
 ## Setup
 
