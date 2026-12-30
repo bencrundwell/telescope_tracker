@@ -22,7 +22,7 @@ puts the gearing back to direct drive (Belt ratio 1). After that, or on a new bo
 | Setting | Should be |
 |---|---|
 | Worm wheel teeth / worm starts / motor steps | 144 / 1 / 200 |
-| Belt ratio | **4** (48-tooth gear ÷ 12-tooth gear). It was 5 on 2026-12-30 |
+| Belt ratio | **4** (48-tooth gear ÷ 12-tooth gear). Set on 2026-12-30, after being 5 |
 | Direction | Reversed (fits the readings so far, not yet confirmed on the sky) |
 | Motor current | 1200 mA when last checked; 700 mA is worth trying |
 | High torque | Off (Quiet) |

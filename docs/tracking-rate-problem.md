@@ -1,6 +1,6 @@
 # Open problem: tracking rate far off
 
-**Likely fix: Direction Reversed (as now), Belt ratio 4 (now 5).** Not tested on the sky yet.
+**Likely fix: Direction Reversed, Belt ratio 4.** Both have been set on the tracker since 2026-12-30. Not tested on the sky yet.
 
 What was tried outside, as remembered on 2026-12-30:
 
@@ -14,7 +14,9 @@ then added the -20 %. Reversed with 4 doesn't seem to have been tried.
 
 ## Settings on the tracker (read 2026-12-30, after the report)
 
-| Setting | On the tracker | Expected | |
+Belt ratio has since been changed from 5 to 4, which makes the star rate 342.27 steps/s. The rest is unchanged.
+
+| Setting | When read | Expected | |
 |---|---|---|---|
 | Belt ratio | **5** | **4** (48-tooth gear ÷ 12-tooth gear) | Wrong for the gears in `hardware/gears` |
 | Direction | Reversed (`dir` -1) | Reversed | Fits the readings below |
