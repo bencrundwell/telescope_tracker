@@ -1,14 +1,23 @@
 # Open problem: tracking rate far off
 
-**Reported 2026-12-30:** the gears turn the mount, but the app's calibration shows a correction of about **-200 %**
-(about -2 000 000 ppm). Not solved yet. Nothing on the tracker has been changed since the snapshot below.
+**Likely fix: Direction Reversed (as now), Belt ratio 4 (now 5).** Not tested on the sky yet.
+
+What was tried outside, as remembered on 2026-12-30:
+
+| | Direction | Belt ratio | App's correction | Expected for real 4:1 gears |
+|---|---|---|---|---|
+| First | Normal | 4 | about -200 % | -200 % |
+| Last | Reversed | 5 | about -20 % (not certain) | -20 % |
+
+Both readings match 4:1 gears that need Direction Reversed. Changing Direction fixed the -200 %. Changing Belt ratio from 4 to 5
+then added the -20 %. Reversed with 4 doesn't seem to have been tried.
 
 ## Settings on the tracker (read 2026-12-30, after the report)
 
 | Setting | On the tracker | Expected | |
 |---|---|---|---|
 | Belt ratio | **5** | **4** (48-tooth gear ÷ 12-tooth gear) | Wrong for the gears in `hardware/gears` |
-| Direction | Reversed (`dir` -1) | Unknown | **Main suspect** |
+| Direction | Reversed (`dir` -1) | Reversed | Fits the readings below |
 | Worm teeth / starts | 144 / 1 | 144 / 1 | Measured: 10 worm turns = 1 h 40 m on the RA circle |
 | Motor steps / microsteps | 200 / 256 | 200 / 256 | |
 | Trim | 0 ppm | 0 until this is fixed | |
@@ -17,8 +26,8 @@
 | Following | Stars | Stars | |
 | Firmware | Dec 24 2026 13:48:02 | | Same source as this repo |
 
-It isn't known whether Belt ratio and Direction had these values during the calibration.
-No result was left on the tracker: saving the gearing or restarting clears it.
+Calibration results are only held in memory, and a restart or saving the gearing clears them. The tracker had none when read, so
+the last reading can't be recovered.
 
 ## What the percentage means
 
@@ -34,15 +43,13 @@ Steps made are the net steps, tracking plus nudges, counted as positive in the t
 | 5 | -20 % | **-180 %** |
 | 1 | +300 % | -500 % |
 
-## Leads, most likely first
+## If it's still wrong with Reversed and 4
 
-1. **Direction is the wrong way round.** That gives about -180 to -200 %. Gears reverse the drive, so it needed flipping once
-   when they were fitted. It may have been flipped twice, or was already Reversed.
-2. **Belt ratio is 5, not 4.** This makes it track 25 % fast. It can't cause -200 % by itself.
-3. **The calibration was short, or started off-centre.** Any nudge counts as an error. In a 2-minute run, one backwards nudge of
-   about 1 degree reads as -200 %. Centre the star **before** tapping Start, then run for 30 minutes or more.
-4. **Something is slipping** between the motor and the RA axis: the RA clutch, or a gear's screw off the shaft's flat. The encoder
+1. **The calibration was short, or started off-centre.** Any nudge counts as an error. In a 2-minute run, 0.1 degrees of nudging
+   reads as 20 %. Centre the star **before** tapping Start, then run for 30 minutes or more.
+2. **Something is slipping** between the motor and the RA axis: the RA clutch, or a gear's screw off the shaft's flat. The encoder
    is on the motor, so the app can't see this.
+3. **Polar alignment.** This makes the star drift too, but by far less than 20 %.
 
 ## Test it indoors in two minutes
 
