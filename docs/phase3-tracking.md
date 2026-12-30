@@ -12,7 +12,7 @@ Gemma's Telescope Tracker. To upload and connect: `pio run -e tracker -t upload`
 | --- | --- | --- |
 | RA worm wheel | 144 teeth | Measured: 10 worm turns moved the RA setting circle 1 h 40 m (24 h ÷ 10 min per turn). |
 | Worm starts | 1 | Typical. **Check the worm has a single thread.** |
-| Gears between motor and worm | 4 (printed, 12 teeth to 48) | From the gear design. The app calls this **Belt ratio**. The firmware's default is still 1 (direct drive), so set it to 4. |
+| Gears between motor and worm | 4 (printed, 12 teeth to 48) | From the gear design. The app calls this **Belt ratio**. 4 is the firmware's default. |
 | Motor full steps per revolution | 200 | Confirmed by the Phase 2 encoder check |
 | Microsteps | 256 | Set by the firmware over UART |
 | Run current | 700 mA RMS requested by default (673 mA expected) | Raised from 600 mA after skipped steps on the mount. Adjustable in the app, and set to 1200 mA on the tracker when last checked (2026-12-30). Motor rating unknown. |
@@ -194,9 +194,11 @@ dropped Wi-Fi link or a closed page can't leave the mount slewing. Tested: stopp
   centring error: 10 / (15.041 × T) × 10⁶, which is ±370 ppm after 30 minutes and ±185 ppm after
   an hour. Run it over at least two worm turns (2 × 10 min), or the worm's periodic error
   dominates. Pausing, switching to the Moon, flipping direction or changing the gearing cancels
-  a calibration. A result beyond ±2000 ppm is refused as a trim: the gearing setting is probably
-  wrong, and the app suggests a tooth count when one fits.
-- **Fine-tune speed:** trim in ppm (±1, ±10, or a typed value), limited to ±2000 ppm.
+  a calibration. A result beyond ±2000 ppm can be used, but
+  the app warns first: it usually means a wrong gearing setting or something slipping, and shows the
+  tooth count or Belt ratio that would fit. A result below −100 % means the mount was going the wrong
+  way, so using it also flips the direction. Changing the gearing resets a trim beyond ±2000 ppm to 0.
+- **Fine-tune speed:** trim in ppm (±1, ±10, or a typed value), from −80 % to +400 %. The app asks before setting more than ±2000 ppm.
 - **Direction:** Normal / Reversed.
 - **Gearing:** worm teeth (10–1000), worm starts (1–4), belt ratio (0.1–20, **4 for the printed gears**), motor steps (200 or
   400), with a live preview of the step rate. Gearing that would need more than 80 % of the

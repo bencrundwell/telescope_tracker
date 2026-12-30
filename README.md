@@ -17,7 +17,8 @@ probably because Belt ratio was changed to 5: start with [docs/tracking-rate-pro
 ## Settings on the tracker
 
 These are saved on the board, not in this repo, so uploading from another PC keeps them. **Restore defaults** in the app
-puts the gearing back to direct drive (Belt ratio 1). After that, or on a new board, set them again in the app's Settings tab:
+sets this gearing in firmware built after 2026-12-30; the 24 December build puts Belt ratio back to 1. On a new board, set the rest
+in the app's Settings tab:
 
 | Setting | Should be |
 |---|---|

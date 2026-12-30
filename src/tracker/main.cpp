@@ -35,7 +35,7 @@
 struct Gearing {
     double teeth = 144.0;       // EQ2 RA worm wheel (forum figure, not a spec sheet)
     double starts = 1.0;        // check the worm has a single thread
-    double belt = 1.0;          // direct drive. 20T->60T GT2 belt would be 3.0
+    double belt = 4.0;          // printed gears, 12T motor to 48T worm. Direct drive is 1.0
     double motorSteps = 200.0;  // confirmed by the Phase 2 encoder check
 };
 Gearing g_gear;
@@ -69,7 +69,11 @@ constexpr float MAX_MULTIPLIER = 128.0f;  // x128 sidereal = 7.6 kHz at the defa
 constexpr float RAMP_X_PER_S = 256.0f;    // slew ramp, sidereal multiples per second
 const float SLEW_STEPS[] = {2, 8, 32, 128};
 constexpr uint8_t NUM_SPEEDS = sizeof SLEW_STEPS / sizeof SLEW_STEPS[0];
-constexpr double TRIM_LIMIT_PPM = 2000.0;
+// A trim bigger than this points to a wrong gearing setting. It is allowed, to get tracking
+// going, but the app warns about it and changing the gearing clears it.
+constexpr double TRIM_WARN_PPM = 2000.0;
+// Limits on the whole speed correction (1 = none): beyond these something else is wrong
+constexpr double SPEED_FACTOR_MIN = 0.2, SPEED_FACTOR_MAX = 5.0;
 
 // ---------------------------------------------------------------------------------------
 // Pins (T-Motor)
@@ -180,8 +184,9 @@ void recomputeGearing()
 }
 double targetFactor() { return g_moon ? LUNAR_FACTOR : (g_planet[0] ? g_planetFactor : 1.0); }
 const char *targetName() { return g_moon ? "Moon" : (g_planet[0] ? g_planet : "stars"); }
-// Keep slews below 80 % of the ISR's maximum step rate, whatever the gearing
-float maxMultiplier() { return static_cast<float>(min(static_cast<double>(MAX_MULTIPLIER), 0.8 * TICK_HZ / g_siderealHz)); }
+double trimFactor() { return 1.0 + g_trimPpm * 1e-6; }
+// Keep slews below 80 % of the ISR's maximum step rate, whatever the gearing and trim
+float maxMultiplier() { return static_cast<float>(min(static_cast<double>(MAX_MULTIPLIER), 0.8 * TICK_HZ / (g_siderealHz * trimFactor()))); }
 float nudgeRate(int sign) { return sign * min(SLEW_STEPS[g_slewIndex], maxMultiplier()); }
 double totalMultiplier() { return (g_tracking ? targetFactor() : 0.0) + g_slewNow; }
 
@@ -339,6 +344,22 @@ void setTrim(double ppm)
     g_trimPpm = ppm;
     applyRate();
     g_prefs.putDouble("trim", g_trimPpm);
+}
+
+// Is this speed correction usable? It must be in range and leave room for a x2 nudge.
+bool speedFactorOk(double factor)
+{
+    return factor >= SPEED_FACTOR_MIN && factor <= SPEED_FACTOR_MAX && g_siderealHz * factor * 2.0 <= 0.8 * TICK_HZ;
+}
+
+// A big trim was making up for the old gearing, so it would be wrong with the new one
+bool clearBigTrim()
+{
+    if (fabs(g_trimPpm) <= TRIM_WARN_PPM) {
+        return false;
+    }
+    setTrim(0.0);
+    return true;
 }
 
 void saveGearing()
@@ -664,8 +685,8 @@ bool doCommand(String line, String &msg)
         msg = g_trackSign > 0 ? "Direction: normal" : "Direction: reversed";
     } else if (cmd == "trim") {
         const double ppm = arg.toDouble();
-        if (arg.isEmpty() || fabs(ppm) > TRIM_LIMIT_PPM) {
-            msg = "Trim must be between -2000 and +2000 ppm";
+        if (arg.isEmpty() || !speedFactorOk(1.0 + ppm * 1e-6)) {
+            msg = "Trim out of range: -800000 to +4000000 ppm, less with high gearing";
             return false;
         }
         setTrim(ppm);
@@ -765,13 +786,19 @@ bool doCommand(String line, String &msg)
                 msg = "No calibration result to apply";
                 return false;
             }
-            if (fabs(g_cal.ppm) > TRIM_LIMIT_PPM) {
-                msg = "Too far out for a trim: check the gearing settings";
+            // Below -100 % the mount had to go the other way: flip the direction, and use the size
+            // of the rate as the speed. For example -200 % is the right speed, wrong way.
+            const double factor = 1.0 + g_cal.ppm * 1e-6;
+            if (!speedFactorOk(fabs(factor))) {
+                msg = "That can't be right: check the RA clutch and gears for slipping, then calibrate again";
                 return false;
             }
-            setTrim(g_cal.ppm);
+            if (factor < 0) {
+                setTrackSign(-g_trackSign);
+            }
+            setTrim((fabs(factor) - 1.0) * 1e6);
             g_cal.hasResult = false;
-            msg = "Trim " + String(g_trimPpm, 1) + " ppm saved";
+            msg = "Trim " + String(g_trimPpm, 1) + " ppm saved" + (factor < 0 ? ", direction flipped" : "");
         } else if (arg == "cancel") {
             g_cal.active = false;
             g_cal.hasResult = false;
@@ -811,7 +838,8 @@ bool doCommand(String line, String &msg)
         recomputeGearing();
         applyRate();
         saveGearing();
-        msg = "Saved: " + String(g_siderealHz, 4) + " steps/s at sidereal";
+        const bool cleared = clearBigTrim();
+        msg = "Saved: " + String(g_siderealHz, 4) + " steps/s at sidereal" + (cleared ? ". Trim reset to 0" : "");
     } else if (cmd == "defaults") {
         calCancel("settings were reset");
         g_cal.hasResult = false;
@@ -1221,7 +1249,7 @@ String statusJson()
              "\"cal\":{\"active\":%s,\"elapsed_s\":%.0f,\"nudge_arcsec\":%.1f,\"has_result\":%s,"
              "\"ppm\":%.2f,\"pm10\":%.1f,\"note\":\"%s\"},"
              "\"cfg\":{\"teeth\":%.0f,\"starts\":%.0f,\"belt\":%.4g,\"motor\":%.0f,\"microsteps\":%u,"
-             "\"trim\":%.2f,\"current_ma\":%u,\"actual_ma\":%u,\"min_ma\":%u,\"max_ma\":%u,\"high_torque\":%s,\"hot\":%s,\"trim_limit\":%.0f},"
+             "\"trim\":%.2f,\"current_ma\":%u,\"actual_ma\":%u,\"min_ma\":%u,\"max_ma\":%u,\"high_torque\":%s,\"hot\":%s,\"trim_warn\":%.0f},"
              "\"rate\":{\"steps_per_rev\":%.0f,\"sidereal_hz\":%.6f,\"lunar_factor\":%.6f,"
              "\"arcsec_per_step\":%.5f,\"max_x\":%.1f},"
              "\"net\":{\"hotspot\":%s,\"ip\":\"%s\",\"host\":\"%s\"},\"ra_err\":%.1f,\"uptime_s\":%lu,"
@@ -1235,7 +1263,7 @@ String statusJson()
              g_gear.teeth, g_gear.starts, g_gear.belt, g_gear.motorSteps, MICROSTEPS, g_trimPpm,
              g_runCurrentMa, g_actualCurrentMa, MIN_CURRENT_MA, MAX_CURRENT_MA,
              g_highTorque ? "true" : "false", g_driverHot ? "true" : "false",
-             TRIM_LIMIT_PPM, g_stepsPerRaRev, g_siderealHz, LUNAR_FACTOR,
+             TRIM_WARN_PPM, g_stepsPerRaRev, g_siderealHz, LUNAR_FACTOR,
              arcsecPerMicrostep(), maxMultiplier(), OtaSupport::hotspotActive() ? "true" : "false",
              OtaSupport::ipAddress().c_str(), OTA_HOSTNAME, raErrorArcsec(),
              static_cast<unsigned long>(millis() / 1000),

@@ -210,7 +210,7 @@ footer b{color:var(--pink)}
       <p>Only change these if the mount or motor changes.</p>
       <div class="row"><label>Worm wheel teeth<small>this mount: 144</small></label><input id="g-teeth" type="number" inputmode="numeric"></div>
       <div class="row"><label>Worm starts<small>usually 1</small></label><input id="g-starts" type="number" inputmode="numeric"></div>
-      <div class="row"><label>Belt ratio<small>1 = direct, 3 = 20T&rarr;60T belt</small></label><input id="g-belt" type="number" inputmode="decimal" step="0.01"></div>
+      <div class="row"><label>Belt ratio<small>4 = the printed gears, 1 = direct</small></label><input id="g-belt" type="number" inputmode="decimal" step="0.01"></div>
       <div class="row"><label>Motor steps per turn</label><select id="g-motor"><option>200</option><option>400</option></select></div>
       <div class="kv" id="g-preview"></div>
       <div class="btns"><button class="btn" id="g-defaults">Restore defaults</button><button class="btn primary" id="g-save">Save gearing</button></div>
@@ -326,12 +326,14 @@ function renderSettings(){if(!st)return;const s=st,c=s.cal;
  $('#cal-start').disabled=s.moon||!!s.planet||!s.tracking;
  if(c.active){$('#cal-time').textContent=mmss(c.elapsed_s);$('#cal-nudge').textContent=(c.nudge_arcsec>0?'+':'')+c.nudge_arcsec.toFixed(0)+'\u2033';
   $('#cal-acc').textContent=c.elapsed_s>5?'\u00b1'+(10/(15.041*c.elapsed_s)*1e6).toFixed(0)+' ppm':'\u2013';$('#cal-finish').disabled=c.elapsed_s<120}
- if(c.has_result){const p=c.ppm;$('#cal-ppm').textContent=(p>0?'+':'')+p.toFixed(1)+' ppm';
-  $('#cal-meaning').textContent=Math.abs(p)<1?'Spot on: no change needed.':`It was following ${p>0?'too slowly':'too fast'} by ${(Math.abs(p)*86400*15.041/1e6).toFixed(0)}\u2033 a day.`;
+ if(c.has_result){const p=c.ppm,f=1+p/1e6,a=Math.abs(f),big=Math.abs(p)>s.cfg.trim_warn,pct=x=>(x>0?'+':'')+(x/1e4).toFixed(2)+'%';
+  // How far out it was as set now, including the trim already in use
+  const d=(f/(1+s.cfg.trim/1e6)-1)*1e6;
+  $('#cal-ppm').textContent=big?pct(p):(p>0?'+':'')+p.toFixed(1)+' ppm';
+  $('#cal-meaning').textContent=f<0?'It was following the wrong way. Use this will flip the direction too.':Math.abs(d)<1?'Spot on: no change needed.':
+   `It was following ${d>0?'too slowly':'too fast'} by ${Math.abs(d)>s.cfg.trim_warn?(Math.abs(d)/1e4).toFixed(2)+'%':(Math.abs(d)*86400*15.041/1e6).toFixed(0)+'\u2033 a day'}.`;
   $('#cal-work').innerHTML=`<span>Time</span><b>${mmss(c.elapsed_s)}</b><span>Measured correction</span><b>${p.toFixed(2)} ppm</b><span>Accuracy (10\u2033 centring)</span><b>\u00b1${c.pm10.toFixed(0)} ppm</b><span>Trim now</span><b>${s.cfg.trim.toFixed(2)} ppm</b>`;
-  let w='';if(Math.abs(p)>s.cfg.trim_limit){const f=1+p/1e6,tt=s.cfg.teeth*f,rt=Math.round(tt);
-   w=`That\u2019s ${(p/1e4).toFixed(2)}% out, too much for a trim: the gearing setting is probably wrong.`+(Math.abs(tt-rt)<0.03&&rt!==s.cfg.teeth?` A ${rt}-tooth worm wheel would fit.`:'')}
-  $('#cal-warn').textContent=w;$('#cal-apply').disabled=!!w}
+  $('#cal-warn').textContent=big?`That\u2019s a big correction. You can use it to get going, but a setting may be wrong or something may be slipping. The speed fits ${(s.cfg.teeth*a).toFixed(1)} worm teeth, or a Belt ratio of ${(s.cfg.belt*a).toFixed(3)}.`:''}
  $('#about').innerHTML=`<span>Network</span><b>${s.net.hotspot?'Hotspot':'Home Wi-Fi'}</b><span>Address</span><b>${s.net.ip}</b>`+
   `<span>Motor current</span><b>${s.cfg.current_ma} mA</b><span>Microsteps</span><b>${s.cfg.microsteps}</b>`+
   `<span>Steps per RA turn</span><b>${s.rate.steps_per_rev.toLocaleString('en-GB')}</b><span>Star speed</span><b>${s.rate.sidereal_hz.toFixed(4)} steps/s</b>`+
@@ -366,9 +368,9 @@ function showLock(){$('#lock').style.display=unlocked?'none':'';$('#settings').s
 $('#relock').onclick=()=>{unlocked=false;sessionStorage.removeItem('u');showLock()};
 $('#cal-start').onclick=()=>cmd('cal start');$('#cal-finish').onclick=()=>cmd('cal finish');
 $('#cal-cancel').onclick=()=>{if(confirm('Stop calibrating?'))cmd('cal cancel')};
-$('#cal-apply').onclick=()=>cmd('cal apply');$('#cal-discard').onclick=()=>cmd('cal cancel');
+$('#cal-apply').onclick=()=>{if(st&&Math.abs(st.cal.ppm)>st.cfg.trim_warn&&!confirm('Use this big correction? Changing the gearing later will reset it.'))return;cmd('cal apply')};$('#cal-discard').onclick=()=>cmd('cal cancel');
 $$('[data-t]').forEach(b=>b.onclick=()=>st&&cmd('trim '+(st.cfg.trim+ +b.dataset.t).toFixed(2)));
-$('#trim-set').onclick=()=>{const v=$('#trim-in').value;if(v!=='')cmd('trim '+v)};$('#trim-zero').onclick=()=>cmd('trim 0');
+$('#trim-set').onclick=()=>{const v=$('#trim-in').value;if(v===''||st&&Math.abs(v)>st.cfg.trim_warn&&!confirm(`Set a big trim of ${(v/1e4).toFixed(2)}%?`))return;cmd('trim '+v)};$('#trim-zero').onclick=()=>cmd('trim 0');
 $$('[data-c]').forEach(b=>b.onclick=()=>{if(!st)return;const v=st.cfg.current_ma+ +b.dataset.c;
  if(+b.dataset.c>0&&v>800&&!confirm(`Set ${v} mA? The motor\u2019s rating isn\u2019t known, so check how hot it gets.`))return;cmd('current '+v)});
 $$('#torque button').forEach(b=>b.onclick=()=>cmd('torque '+b.dataset.q));
@@ -378,7 +380,7 @@ $('#g-save').onclick=async()=>{if(!st)return;let changed=0,good=true;
  for(const k of ['teeth','starts','belt','motor']){const el=$('#g-'+k),v=parseFloat(el.value);
   if(v!==st.cfg[k]){changed++;good=await cmd('set '+k+' '+el.value)&&good}delete el.dataset.dirty}
  if(!changed)toast('Nothing changed');poll()};
-$('#g-defaults').onclick=()=>{if(confirm('Restore the default gearing (144 teeth, 1 start, direct drive, 200 steps) and set the trim to 0?')){
+$('#g-defaults').onclick=()=>{if(confirm('Restore the default gearing (144 teeth, 1 start, belt ratio 4, 200 steps) and set the trim to 0?')){
  ['teeth','starts','belt','motor'].forEach(k=>delete $('#g-'+k).dataset.dirty);cmd('defaults')}};
 
 function nextTip(){$('#tip').textContent='Tip: '+TIPS[tipI++%TIPS.length]}
