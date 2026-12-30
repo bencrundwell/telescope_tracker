@@ -17,7 +17,8 @@
 | Following | Stars | Stars | |
 | Firmware | Dec 24 2026 13:48:02 | | Same source as this repo |
 
-It isn't known whether Belt ratio and Direction had these values during the calibration. Changing either one clears the result.
+It isn't known whether Belt ratio and Direction had these values during the calibration.
+No result was left on the tracker: saving the gearing or restarting clears it.
 
 ## What the percentage means
 
